@@ -3,6 +3,7 @@ mod ast;
 mod lexer;
 mod parser;
 mod typechecker;
+mod typed_ast;
 mod utils;
 use clap::Parser;
 use std::fmt::Write as _;

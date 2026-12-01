@@ -1,4 +1,4 @@
-use crate::ast::*;
+use crate::typed_ast::*;
 use petgraph::algo::toposort;
 use petgraph::graphmap::DiGraphMap;
 use regex::Regex;
@@ -464,7 +464,7 @@ impl<'a> AssemblyGenerator<'a> {
                     self.generate_statement(&mut new_asm_function, statement);
                 }
 
-                if !has_return.get() {
+                if !has_return {
                     self.insert_int_constant(&mut new_asm_function, 1);
                     new_asm_function.push_instructions(vec![
                         "pop rax",
@@ -1304,11 +1304,10 @@ impl<'a> AssemblyGenerator<'a> {
                 self.generate_expression(asm_function, struct_variable, in_statement);
 
                 let mut offset_into_struct = 0;
-                let mut field_type = Type::Unresolved;
+                let field_type = &expression.resolved_type;
                 if let Type::Struct { name: _, elements } = &struct_variable.resolved_type {
                     for element in elements {
                         if element.0 == *field {
-                            field_type = element.1.clone();
                             break;
                         }
                         offset_into_struct += element.1.usize();
@@ -1331,7 +1330,7 @@ impl<'a> AssemblyGenerator<'a> {
                 ));
 
                 asm_function.remove_shadow(); // remove struct type from sha
-                asm_function.add_shadow_type(&field_type); // add field type to shadow stack
+                asm_function.add_shadow_type(field_type); // add field type to shadow stack
 
                 assert!(asm_function.pop_assert(1), "\n\n{}", asm_function.body);
                 asm_function.push_comment("dot end");

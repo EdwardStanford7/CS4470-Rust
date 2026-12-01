@@ -1,6 +1,5 @@
 use crate::ast::*;
 use crate::utils::*;
-use std::cell::Cell;
 
 struct Parser<'a> {
     tokens: Vec<Token<'a>>,
@@ -224,7 +223,6 @@ impl<'a> Parser<'a> {
                         parameters,
                         return_type,
                         statements,
-                        has_return: Cell::new(false),
                     }),
                 })
             }
@@ -264,7 +262,6 @@ impl<'a> Parser<'a> {
                 struct_variable,
                 field,
             }),
-            resolved_type: Type::Unresolved,
         })
     }
 
@@ -285,7 +282,6 @@ impl<'a> Parser<'a> {
         Ok(Expression {
             position,
             node: Box::new(ExpressionType::ArrayIndex { array, indices }),
-            resolved_type: Type::Unresolved,
         })
     }
 
@@ -322,11 +318,7 @@ impl<'a> Parser<'a> {
             _ => unreachable!(), // This should never happen given the function's intended use
         };
 
-        Ok(Expression {
-            position,
-            node,
-            resolved_type: Type::Unresolved,
-        })
+        Ok(Expression { position, node })
     }
 
     fn parse_if_expr(&mut self) -> Result<Expression<'a>, ParseError> {
@@ -343,7 +335,6 @@ impl<'a> Parser<'a> {
                 then_branch,
                 else_branch,
             }),
-            resolved_type: Type::Unresolved,
         })
     }
 
@@ -362,7 +353,6 @@ impl<'a> Parser<'a> {
                 Ok(Expression {
                     position,
                     node: Box::new(ExpressionType::Int { value }),
-                    resolved_type: Type::Unresolved,
                 })
             }
             TokenType::FloatVal(_) => {
@@ -385,7 +375,6 @@ impl<'a> Parser<'a> {
                 Ok(Expression {
                     position,
                     node: Box::new(ExpressionType::Float { value }),
-                    resolved_type: Type::Unresolved,
                 })
             }
             TokenType::True => {
@@ -394,7 +383,6 @@ impl<'a> Parser<'a> {
                 Ok(Expression {
                     position,
                     node: Box::new(ExpressionType::True),
-                    resolved_type: Type::Unresolved,
                 })
             }
             TokenType::False => {
@@ -403,7 +391,6 @@ impl<'a> Parser<'a> {
                 Ok(Expression {
                     position,
                     node: Box::new(ExpressionType::False),
-                    resolved_type: Type::Unresolved,
                 })
             }
             TokenType::Variable(_) => {
@@ -428,7 +415,6 @@ impl<'a> Parser<'a> {
                         Ok(Expression {
                             position: start_position,
                             node: Box::new(ExpressionType::StructLiteral { name, fields }),
-                            resolved_type: Type::Unresolved,
                         })
                     }
                     TokenType::LParen => {
@@ -453,7 +439,6 @@ impl<'a> Parser<'a> {
                                 function,
                                 arguments,
                             }),
-                            resolved_type: Type::Unresolved,
                         })
                     }
                     _ => {
@@ -464,7 +449,6 @@ impl<'a> Parser<'a> {
                         Ok(Expression {
                             position,
                             node: Box::new(ExpressionType::Variable { name }),
-                            resolved_type: Type::Unresolved,
                         })
                     }
                 }
@@ -480,7 +464,6 @@ impl<'a> Parser<'a> {
                         node: Box::new(ExpressionType::ArrayLiteral {
                             elements: Vec::new(),
                         }),
-                        resolved_type: Type::Unresolved,
                     });
                 }
 
@@ -490,7 +473,6 @@ impl<'a> Parser<'a> {
                 Ok(Expression {
                     position,
                     node: Box::new(ExpressionType::ArrayLiteral { elements }),
-                    resolved_type: Type::Unresolved,
                 })
             }
             TokenType::LParen => {
@@ -506,7 +488,6 @@ impl<'a> Parser<'a> {
                 Ok(Expression {
                     position,
                     node: Box::new(ExpressionType::Void),
-                    resolved_type: Type::Unresolved,
                 })
             }
             _ => Err(ParseError::new(
@@ -547,7 +528,6 @@ impl<'a> Parser<'a> {
                             operator,
                             expression,
                         }),
-                        resolved_type: Type::Unresolved,
                     });
                 }
             }
@@ -599,7 +579,6 @@ impl<'a> Parser<'a> {
                         left,
                         right,
                     }),
-                    resolved_type: Type::Unresolved,
                 };
             } else {
                 break;
@@ -728,9 +707,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // ----------------------------------------------------------------------------------- Type Parsers ----------------------------------------------------------------------------------------------
+    // ----------------------------------------------------------------------------------- TypeSyntax Parsers ----------------------------------------------------------------------------------------------
 
-    fn parse_type(&mut self) -> Result<Type<'a>, ParseError> {
+    fn parse_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
         let mut typ = self.parse_type_terminal()?;
         while self.peek_token().token_type == TokenType::LSquare {
             typ = self.parse_array_type(typ)?;
@@ -738,7 +717,7 @@ impl<'a> Parser<'a> {
         Ok(typ)
     }
 
-    fn parse_type_terminal(&mut self) -> Result<Type<'a>, ParseError> {
+    fn parse_type_terminal(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
         match self.peek_token().token_type {
             TokenType::Int => self.parse_int_type(),
             TokenType::Float => self.parse_float_type(),
@@ -752,36 +731,36 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_int_type(&mut self) -> Result<Type<'a>, ParseError> {
+    fn parse_int_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
         self.expect_token(TokenType::Int)?;
-        Ok(Type::Int)
+        Ok(TypeSyntax::Int)
     }
 
-    fn parse_float_type(&mut self) -> Result<Type<'a>, ParseError> {
+    fn parse_float_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
         self.expect_token(TokenType::Float)?;
-        Ok(Type::Float)
+        Ok(TypeSyntax::Float)
     }
 
-    fn parse_bool_type(&mut self) -> Result<Type<'a>, ParseError> {
+    fn parse_bool_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
         self.expect_token(TokenType::Bool)?;
-        Ok(Type::Bool)
+        Ok(TypeSyntax::Bool)
     }
 
-    fn parse_void_type(&mut self) -> Result<Type<'a>, ParseError> {
+    fn parse_void_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
         self.expect_token(TokenType::Void)?;
-        Ok(Type::Void)
+        Ok(TypeSyntax::Void)
     }
 
-    fn parse_struct_type(&mut self) -> Result<Type<'a>, ParseError> {
+    fn parse_struct_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
         let (_, name) =
             self.expect_token_match(|token_type| matches!(token_type, TokenType::Variable(_)))?;
-        Ok(Type::Struct {
-            name,
-            elements: Vec::new(),
-        })
+        Ok(TypeSyntax::Struct { name })
     }
 
-    fn parse_array_type(&mut self, element_type: Type<'a>) -> Result<Type<'a>, ParseError> {
+    fn parse_array_type(
+        &mut self,
+        element_type: TypeSyntax<'a>,
+    ) -> Result<TypeSyntax<'a>, ParseError> {
         self.expect_token(TokenType::LSquare)?;
         let mut rank = 1;
         while self.peek_token().token_type == TokenType::Comma {
@@ -789,7 +768,7 @@ impl<'a> Parser<'a> {
             rank += 1;
         }
         self.expect_token(TokenType::RSquare)?;
-        Ok(Type::Array {
+        Ok(TypeSyntax::Array {
             element_type: Box::new(element_type),
             rank,
         })

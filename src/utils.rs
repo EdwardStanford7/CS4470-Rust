@@ -1,4 +1,4 @@
-use crate::ast::Type;
+use crate::typed_ast::Type;
 use std::{
     collections::HashMap,
     fmt::{self, Display},
