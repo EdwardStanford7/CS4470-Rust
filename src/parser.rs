@@ -46,7 +46,7 @@ impl<'a> Parser<'a> {
 
     fn expect_token_match(
         &mut self,
-        does_match: impl FnOnce(&TokenType<'a>) -> bool,
+        does_match: impl Fn(&TokenType<'a>) -> bool,
     ) -> Result<(Position, &'a str), ParseError> {
         let token = &self.tokens[self.index];
         self.index += 1;
@@ -56,10 +56,10 @@ impl<'a> Parser<'a> {
             | TokenType::FloatVal(value)
             | TokenType::Variable(value)
             | TokenType::String(value)
-            | TokenType::Op(value) => {
-                if does_match(&token.token_type) {
-                    return Ok((token.position, value));
-                }
+            | TokenType::Op(value)
+                if does_match(&token.token_type) =>
+            {
+                return Ok((token.position, value));
             }
             _ => {}
         }

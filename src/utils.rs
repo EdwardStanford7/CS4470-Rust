@@ -201,79 +201,61 @@ impl Display for TypeError {
     }
 }
 
+/// Lexical scopes used only while typechecking. The first scope holds globals.
 pub struct TypeEnvironment<'a> {
-    // Map of scopes to (parent scope, local identifiers)
-    environments: HashMap<&'a str, (&'a str, HashMap<&'a str, Type<'a>>)>,
+    scopes: Vec<HashMap<&'a str, Type<'a>>>,
 }
 
 impl<'a> TypeEnvironment<'a> {
     pub fn new() -> TypeEnvironment<'a> {
         TypeEnvironment {
-            environments: HashMap::new(),
+            scopes: vec![HashMap::new()],
         }
     }
 
-    pub fn add_scope(&mut self, scope: &'a str, parent: &'a str) {
-        self.environments.insert(scope, (parent, HashMap::new()));
-    }
-
-    pub fn remove_scope(&mut self, scope: &'a str) {
-        self.environments.remove(scope);
+    /// Discard local bindings on both success and type errors.
+    pub fn with_scope<T>(
+        &mut self,
+        check: impl FnOnce(&mut Self) -> Result<T, TypeError>,
+    ) -> Result<T, TypeError> {
+        self.scopes.push(HashMap::new());
+        let result = check(self);
+        self.scopes.pop();
+        result
     }
 
     pub fn add_identifier(
         &mut self,
-        scope: &'a str,
         name: &'a str,
         typ: Type<'a>,
         position: Position,
     ) -> Result<(), TypeError> {
-        // Iteratively check all parent scopes and check if the name is already defined
-        let mut current_scope = scope;
-        while let Some((parent, identifiers)) = self.environments.get(current_scope) {
-            if identifiers.contains_key(name) {
-                return Err(TypeError {
-                    message: format!("Identifier {} is already defined", name),
-                    position,
-                });
-            }
-
-            current_scope = parent;
-        }
-
-        // Add the identifier to the current scope
-        if let Some((_, identifiers)) = self.environments.get_mut(scope) {
-            identifiers.insert(name, typ);
-            Ok(())
-        } else {
-            Err(TypeError {
-                message: format!("Scope {} is not defined", scope),
+        // JPL forbids redeclaring any currently visible name.
+        if self
+            .scopes
+            .iter()
+            .rev()
+            .any(|scope| scope.contains_key(name))
+        {
+            return Err(TypeError::new(
+                format!("Identifier {} is already defined", name),
                 position,
-            })
+            ));
         }
+
+        self.scopes
+            .last_mut()
+            .expect("global scope exists")
+            .insert(name, typ);
+        Ok(())
     }
 
-    pub fn get_identifier(
-        &self,
-        scope: &'a str,
-        position: Position,
-        name: &'a str,
-    ) -> Result<Type<'a>, TypeError> {
-        // Iteratively check all parent scopes and check if the name is already defined
-        let mut current_scope = scope;
-        while let Some((parent, identifiers)) = self.environments.get(current_scope) {
-            if let Some(typ) = identifiers.get(name) {
-                return Ok(typ.clone());
-            }
-
-            current_scope = parent;
-        }
-
-        Err(TypeError {
-            message: format!("Identifier {} is not defined", name),
-            position,
-        })
+    pub fn get_identifier(&self, position: Position, name: &str) -> Result<Type<'a>, TypeError> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+            .cloned()
+            .ok_or_else(|| TypeError::new(format!("Identifier {} is not defined", name), position))
     }
 }
-
-// ---------------------------------------------------------------------------------------- AsmGen utils ---------------------------------------------------------------------------------------------

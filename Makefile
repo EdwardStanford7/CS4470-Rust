@@ -10,7 +10,6 @@ $(BINARY): src/*.rs
 run: $(BINARY)
 	$(BINARY) $(TEST) $(FLAGS)
 
-
 run-all: $(BINARY)
 	$(MAKE) -C ./grader test-hw2 PART=all
 	$(MAKE) -C ./grader test-hw3 PART=all

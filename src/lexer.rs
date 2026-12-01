@@ -308,20 +308,21 @@ impl<'a> Lexer<'a> {
     }
 
     /// Lex operators and delimiters
-    fn lex_operator(&mut self) -> Token<'a> {
+    fn lex_operator(&mut self) -> Result<Token<'a>, LexError> {
         let pos = self.current_position();
 
         // Check for two-character operators
-        if self.peek_byte() != 0 {
+        if matches!(
+            self.bytes.get(self.position..self.position + 2),
+            Some(b"==" | b"<=" | b">=" | b"!=" | b"&&" | b"||")
+        ) {
             let potential_op = &self.program[self.position..self.position + 2];
-            if ["==", "<=", ">=", "!=", "&&", "||"].contains(&potential_op) {
-                self.position += 2;
-                self.column += 2;
-                return Token {
-                    position: pos,
-                    token_type: TokenType::Op(potential_op),
-                };
-            }
+            self.position += 2;
+            self.column += 2;
+            return Ok(Token {
+                position: pos,
+                token_type: TokenType::Op(potential_op),
+            });
         }
 
         // Single-character tokens
@@ -362,14 +363,15 @@ impl<'a> Lexer<'a> {
                 position: pos,
                 token_type: TokenType::Colon,
             },
-            _ => Token {
+            b'+' | b'-' | b'*' | b'%' | b'<' | b'>' | b'!' => Token {
                 position: pos,
                 token_type: TokenType::Op(&self.program[self.position..self.position + 1]),
             },
+            _ => return Err(self.error("invalid operator or delimiter")),
         };
 
         self.advance();
-        token
+        Ok(token)
     }
 
     /// Run the lexer to produce tokens
@@ -448,7 +450,7 @@ impl<'a> Lexer<'a> {
 
                 // Operators and delimiters
                 _ if Self::is_valid(c) => {
-                    tokens.push(self.lex_operator());
+                    tokens.push(self.lex_operator()?);
                 }
 
                 // Invalid character

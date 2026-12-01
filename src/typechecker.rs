@@ -14,8 +14,6 @@ pub fn typecheck(mut commands: Vec<Command<'_>>) -> Result<Vec<Command<'_>>, Typ
 }
 
 fn populate_built_ins(environment: &mut TypeEnvironment<'_>) {
-    environment.add_scope("global", "");
-
     // RGBA struct type
     let rgba = Type::Struct {
         name: "rgba",
@@ -56,44 +54,33 @@ fn populate_built_ins(environment: &mut TypeEnvironment<'_>) {
     };
 
     // Add to environment
-    let _ = environment.add_identifier("global", "rgba", rgba, Position::new(0, 0));
-    let _ = environment.add_identifier("global", "argnum", argnum, Position::new(0, 0));
-    let _ = environment.add_identifier("global", "args", args, Position::new(0, 0));
+    let _ = environment.add_identifier("rgba", rgba, Position::new(0, 0));
+    let _ = environment.add_identifier("argnum", argnum, Position::new(0, 0));
+    let _ = environment.add_identifier("args", args, Position::new(0, 0));
 
     for name in &[
         "float", "sqrt", "exp", "sin", "cos", "tan", "asin", "acos", "atan", "log",
     ] {
-        let _ = environment.add_identifier(
-            "global",
-            name,
-            one_float_to_float.clone(),
-            Position::new(0, 0),
-        );
+        let _ = environment.add_identifier(name, one_float_to_float.clone(), Position::new(0, 0));
     }
 
     for name in &["pow", "atan2"] {
-        let _ = environment.add_identifier(
-            "global",
-            name,
-            two_floats_to_float.clone(),
-            Position::new(0, 0),
-        );
+        let _ = environment.add_identifier(name, two_floats_to_float.clone(), Position::new(0, 0));
     }
 
-    let _ = environment.add_identifier("global", "to_float", to_float, Position::new(0, 0));
-    let _ = environment.add_identifier("global", "to_int", to_int, Position::new(0, 0));
+    let _ = environment.add_identifier("to_float", to_float, Position::new(0, 0));
+    let _ = environment.add_identifier("to_int", to_int, Position::new(0, 0));
 }
 
 fn bind_lvalue<'a>(
     lvalue: &LValue<'a>,
     typ: Type<'a>,
-    scope: &'a str,
     environment: &mut TypeEnvironment<'a>,
 ) -> Result<(), TypeError> {
     match &lvalue.node {
         LValueType::Array { indices } => {
             // Add the identifier with the type
-            environment.add_identifier(scope, lvalue.name, typ.clone(), lvalue.position)?;
+            environment.add_identifier(lvalue.name, typ.clone(), lvalue.position)?;
 
             // Check if the type is an array with matching rank
             if let Type::Array {
@@ -120,20 +107,17 @@ fn bind_lvalue<'a>(
 
             // Bind index variables as integers
             for &index in indices {
-                environment.add_identifier(scope, index, Type::Int, lvalue.position)?;
+                environment.add_identifier(index, Type::Int, lvalue.position)?;
             }
 
             Ok(())
         }
-        LValueType::Variable => {
-            environment.add_identifier(scope, lvalue.name, typ, lvalue.position)
-        }
+        LValueType::Variable => environment.add_identifier(lvalue.name, typ, lvalue.position),
     }
 }
 
 fn typecheck_type<'a>(
     typ: Type<'a>,
-    scope: &'a str,
     environment: &mut TypeEnvironment<'a>,
     position: Position,
 ) -> Result<Type<'a>, TypeError> {
@@ -142,7 +126,6 @@ fn typecheck_type<'a>(
             return Ok(Type::Array {
                 element_type: Box::new(typecheck_type(
                     element_type.as_ref().clone(),
-                    scope,
                     environment,
                     position,
                 )?),
@@ -150,7 +133,7 @@ fn typecheck_type<'a>(
             });
         }
         Type::Struct { name, elements: _ } => {
-            let struct_type = environment.get_identifier(scope, position, name)?;
+            let struct_type = environment.get_identifier(position, name)?;
             return Ok(struct_type);
         }
         Type::Function {
@@ -161,12 +144,11 @@ fn typecheck_type<'a>(
             for param_type in param_types {
                 resolved_param_types.push(typecheck_type(
                     param_type.clone(),
-                    scope,
                     environment,
                     position,
                 )?);
             }
-            typecheck_type(return_type.as_ref().clone(), scope, environment, position)?;
+            typecheck_type(return_type.as_ref().clone(), environment, position)?;
         }
         _ => {}
     }
@@ -227,13 +209,13 @@ fn typecheck_command<'a>(
             source: _,
             destination,
         } => {
-            let rgba = environment.get_identifier("global", command.position, "rgba")?;
+            let rgba = environment.get_identifier(command.position, "rgba")?;
             let rgba_array = Type::Array {
                 element_type: Box::new(rgba.clone()),
                 rank: 2,
             };
 
-            bind_lvalue(destination, rgba_array, "global", environment)?;
+            bind_lvalue(destination, rgba_array, environment)?;
 
             if let LValueType::Array { indices } = &destination.node {
                 if indices.len() != 2 {
@@ -246,8 +228,7 @@ fn typecheck_command<'a>(
                     ));
                 }
                 for index in indices {
-                    let _ =
-                        environment.add_identifier("global", index, Type::Int, command.position);
+                    let _ = environment.add_identifier(index, Type::Int, command.position);
                 }
             };
 
@@ -257,7 +238,7 @@ fn typecheck_command<'a>(
             source,
             destination: _,
         } => {
-            let image_type = typecheck_expression(source, "global", environment)?;
+            let image_type = typecheck_expression(source, environment)?;
 
             let is_rgba_array = matches!(
                 image_type,
@@ -277,14 +258,14 @@ fn typecheck_command<'a>(
             }
         }
         CommandType::Let { variable, rvalue } => {
-            let rtype = typecheck_expression(rvalue, "global", environment)?;
-            bind_lvalue(variable, rtype, "global", environment)
+            let rtype = typecheck_expression(rvalue, environment)?;
+            bind_lvalue(variable, rtype, environment)
         }
         CommandType::Assert {
             condition,
             message: _,
         } => {
-            let condition_type = typecheck_expression(condition, "global", environment)?;
+            let condition_type = typecheck_expression(condition, environment)?;
             if !matches!(condition_type, Type::Bool) {
                 return Err(TypeError::new(
                     "Asserted expression must be boolean".to_string(),
@@ -295,7 +276,7 @@ fn typecheck_command<'a>(
         }
         CommandType::Print { message: _ } => Ok(()),
         CommandType::Show { expression } => {
-            typecheck_expression(expression, "global", environment)?;
+            typecheck_expression(expression, environment)?;
             Ok(())
         }
         CommandType::Time {
@@ -316,18 +297,13 @@ fn typecheck_command<'a>(
                     ));
                 }
 
-                let type_value = typecheck_type(
-                    element_type.clone(),
-                    "global",
-                    environment,
-                    command.position,
-                )?;
+                let type_value =
+                    typecheck_type(element_type.clone(), environment, command.position)?;
                 resolved_elements.push((*element_name, type_value));
             }
 
             // Add the struct to the environment
             environment.add_identifier(
-                "global",
                 name,
                 Type::Struct {
                     name,
@@ -344,21 +320,16 @@ fn typecheck_command<'a>(
             has_return,
         } => {
             // Check return type
-            *return_type =
-                typecheck_type(return_type.clone(), "global", environment, command.position)?;
+            *return_type = typecheck_type(return_type.clone(), environment, command.position)?;
 
             // Create parameter types list
             let mut param_types = Vec::new();
 
-            environment.add_scope(name, "global");
-
-            // Add parameters to local scope
+            // Resolve the signature before entering the function scope.
             for (param, param_type) in parameters.iter_mut() {
-                let type_value =
-                    typecheck_type(param_type.clone(), "global", environment, param.position)?;
+                let type_value = typecheck_type(param_type.clone(), environment, param.position)?;
                 *param_type = type_value.clone();
-                param_types.push(type_value.clone());
-                bind_lvalue(param, type_value, name, environment)?;
+                param_types.push(type_value);
             }
 
             // Add function to global environment for recursive calls
@@ -367,58 +338,63 @@ fn typecheck_command<'a>(
                 return_type: Box::new(return_type.clone()),
             };
 
-            environment.add_identifier("global", name, function_type, command.position)?;
+            environment.add_identifier(name, function_type, command.position)?;
 
-            // Check all statements in the function
-            for statement in statements.iter_mut() {
-                match &mut statement.node {
-                    StatementType::Let { variable, rvalue } => {
-                        let rtype = typecheck_expression(rvalue, name, environment)?;
-                        bind_lvalue(variable, rtype, name, environment)?;
-                    }
-                    StatementType::Assert {
-                        condition,
-                        message: _,
-                    } => {
-                        let cond_type = typecheck_expression(condition, name, environment)?;
-                        if !types_equal(&cond_type, &Type::Bool) {
-                            return Err(TypeError::new(
-                                "Asserted expression must be boolean".to_string(),
-                                condition.position,
-                            ));
+            environment.with_scope(|environment| {
+                for (param, param_type) in parameters.iter() {
+                    bind_lvalue(param, param_type.clone(), environment)?;
+                }
+
+                // Check all statements in the function
+                for statement in statements.iter_mut() {
+                    match &mut statement.node {
+                        StatementType::Let { variable, rvalue } => {
+                            let rtype = typecheck_expression(rvalue, environment)?;
+                            bind_lvalue(variable, rtype, environment)?;
                         }
-                    }
-                    StatementType::Return { value } => {
-                        let ret_type = typecheck_expression(value, name, environment)?;
-                        if !types_equal(return_type, &ret_type) {
-                            return Err(TypeError::new(
-                                "Type of expression does not match return type of function"
-                                    .to_string(),
-                                value.position,
-                            ));
+                        StatementType::Assert {
+                            condition,
+                            message: _,
+                        } => {
+                            let cond_type = typecheck_expression(condition, environment)?;
+                            if !types_equal(&cond_type, &Type::Bool) {
+                                return Err(TypeError::new(
+                                    "Asserted expression must be boolean".to_string(),
+                                    condition.position,
+                                ));
+                            }
                         }
-                        has_return.replace(true);
+                        StatementType::Return { value } => {
+                            let ret_type = typecheck_expression(value, environment)?;
+                            if !types_equal(return_type, &ret_type) {
+                                return Err(TypeError::new(
+                                    "Type of expression does not match return type of function"
+                                        .to_string(),
+                                    value.position,
+                                ));
+                            }
+                            has_return.replace(true);
+                        }
                     }
                 }
-            }
 
-            // Check for implicit return
-            if !has_return.get() && !types_equal(return_type, &Type::Void) {
-                return Err(TypeError::new(
-                    "Implicit return type (void) does not match return type of function"
-                        .to_string(),
-                    command.position,
-                ));
-            };
+                // Check for implicit return
+                if !has_return.get() && !types_equal(return_type, &Type::Void) {
+                    return Err(TypeError::new(
+                        "Implicit return type (void) does not match return type of function"
+                            .to_string(),
+                        command.position,
+                    ));
+                };
 
-            Ok(())
+                Ok(())
+            })
         }
     }
 }
 
 fn typecheck_expression<'a>(
     expression: &mut Expression<'a>,
-    scope: &'a str,
     environment: &mut TypeEnvironment<'a>,
 ) -> Result<Type<'a>, TypeError> {
     match expression.node.as_mut() {
@@ -443,7 +419,7 @@ fn typecheck_expression<'a>(
             Ok(Type::Void)
         }
         ExpressionType::Variable { name } => {
-            let identifier_type = environment.get_identifier(scope, expression.position, name)?;
+            let identifier_type = environment.get_identifier(expression.position, name)?;
 
             // Check if it's a function type, which is not allowed for variable expressions
             if let Type::Function { .. } = identifier_type {
@@ -466,12 +442,11 @@ fn typecheck_expression<'a>(
             }
 
             // Check the type of the first element
-            let first_type =
-                typecheck_expression(elements.get_mut(0).unwrap(), scope, environment)?;
+            let first_type = typecheck_expression(elements.get_mut(0).unwrap(), environment)?;
 
             // Check all other elements have the same type
             for (i, element) in elements.iter_mut().enumerate().skip(1) {
-                let element_type = typecheck_expression(element, scope, environment)?;
+                let element_type = typecheck_expression(element, environment)?;
 
                 if !types_equal(&first_type, &element_type) {
                     return Err(TypeError::new(
@@ -492,7 +467,7 @@ fn typecheck_expression<'a>(
             Ok(array_type)
         }
         ExpressionType::ArrayIndex { array, indices } => {
-            let array_type = typecheck_expression(array, scope, environment)?;
+            let array_type = typecheck_expression(array, environment)?;
 
             if let Type::Array { element_type, rank } = array_type {
                 // Check number of indices
@@ -509,7 +484,7 @@ fn typecheck_expression<'a>(
 
                 // Check that all indices are integers
                 for index in indices.iter_mut() {
-                    let index_type = typecheck_expression(index, scope, environment)?;
+                    let index_type = typecheck_expression(index, environment)?;
                     if !types_equal(&index_type, &Type::Int) {
                         return Err(TypeError::new(
                             "Array indices must be integers".to_string(),
@@ -533,9 +508,9 @@ fn typecheck_expression<'a>(
             struct_variable,
             field,
         } => {
-            let variable_type = typecheck_expression(struct_variable, scope, environment)?;
+            let variable_type = typecheck_expression(struct_variable, environment)?;
             if let Ok(Type::Struct { name: _, elements }) =
-                typecheck_type(variable_type, scope, environment, struct_variable.position)
+                typecheck_type(variable_type, environment, struct_variable.position)
             {
                 // Find the field
                 for (elem_name, elem_type) in elements {
@@ -560,7 +535,7 @@ fn typecheck_expression<'a>(
             function,
             arguments,
         } => {
-            let func_type = environment.get_identifier(scope, expression.position, function)?;
+            let func_type = environment.get_identifier(expression.position, function)?;
 
             if let Type::Function {
                 param_types,
@@ -579,7 +554,7 @@ fn typecheck_expression<'a>(
                 for (i, (arg, param_type)) in
                     arguments.iter_mut().zip(param_types.iter()).enumerate()
                 {
-                    let arg_type = typecheck_expression(arg, scope, environment)?;
+                    let arg_type = typecheck_expression(arg, environment)?;
                     if !types_equal(&arg_type, param_type) {
                         return Err(TypeError::new(
                             format!(
@@ -603,7 +578,7 @@ fn typecheck_expression<'a>(
             }
         }
         ExpressionType::StructLiteral { name, fields } => {
-            let type_value = environment.get_identifier(scope, expression.position, name)?;
+            let type_value = environment.get_identifier(expression.position, name)?;
 
             if let Type::Struct { name: _, elements } = type_value.clone() {
                 // Check number of fields
@@ -620,15 +595,11 @@ fn typecheck_expression<'a>(
 
                 // Check each field type
                 for (i, field_expr) in fields.iter_mut().enumerate() {
-                    let expr_type = typecheck_expression(field_expr, scope, environment)?;
+                    let expr_type = typecheck_expression(field_expr, environment)?;
 
                     let struct_field = &elements[i];
-                    let field_type = typecheck_type(
-                        struct_field.1.clone(),
-                        scope,
-                        environment,
-                        field_expr.position,
-                    )?;
+                    let field_type =
+                        typecheck_type(struct_field.1.clone(), environment, field_expr.position)?;
 
                     if !types_equal(&expr_type, &field_type) {
                         return Err(TypeError::new(
@@ -655,7 +626,7 @@ fn typecheck_expression<'a>(
             expression: expr,
         } => {
             // Simply check the expression and return its type
-            let typ = typecheck_expression(expr, scope, environment)?;
+            let typ = typecheck_expression(expr, environment)?;
             expression.resolved_type = typ.clone();
             Ok(typ)
         }
@@ -664,8 +635,8 @@ fn typecheck_expression<'a>(
             left,
             right,
         } => {
-            let left_type = typecheck_expression(left, scope, environment)?;
-            let right_type = typecheck_expression(right, scope, environment)?;
+            let left_type = typecheck_expression(left, environment)?;
+            let right_type = typecheck_expression(right, environment)?;
 
             // Check if left and right have the same type
             if !types_equal(&left_type, &right_type) {
@@ -719,7 +690,7 @@ fn typecheck_expression<'a>(
             else_branch,
         } => {
             // Check that condition is boolean
-            let condition_type = typecheck_expression(condition, scope, environment)?;
+            let condition_type = typecheck_expression(condition, environment)?;
             if !types_equal(&condition_type, &Type::Bool) {
                 return Err(TypeError::new(
                     "Type of condition for if expression must be boolean".to_string(),
@@ -728,8 +699,8 @@ fn typecheck_expression<'a>(
             }
 
             // Check that both branches have the same type
-            let then_type = typecheck_expression(then_branch, scope, environment)?;
-            let else_type = typecheck_expression(else_branch, scope, environment)?;
+            let then_type = typecheck_expression(then_branch, environment)?;
+            let else_type = typecheck_expression(else_branch, environment)?;
 
             if !types_equal(&then_type, &else_type) {
                 return Err(TypeError::new(
@@ -750,12 +721,11 @@ fn typecheck_expression<'a>(
                 ));
             }
 
-            let loop_scope = range.first().unwrap().0;
             let mut loop_vars = Vec::new();
 
-            // Add loop variables to scope
+            // Bounds are checked outside the scope of the loop variables.
             for (variable, bound) in range {
-                let limit_type = typecheck_expression(bound, scope, environment)?;
+                let limit_type = typecheck_expression(bound, environment)?;
 
                 if !types_equal(&limit_type, &Type::Int) {
                     return Err(TypeError::new(
@@ -767,18 +737,12 @@ fn typecheck_expression<'a>(
                 loop_vars.push((variable, bound.position));
             }
 
-            // Create a new environment for loop variables
-            environment.add_scope(loop_scope, scope);
-
-            for var in loop_vars {
-                environment.add_identifier(loop_scope, var.0, Type::Int, var.1)?;
-            }
-
-            // Type check the body
-            let body_type = typecheck_expression(body, loop_scope, environment)?;
-
-            // Remove the loop variables from the environment
-            environment.remove_scope(loop_scope);
+            let body_type = environment.with_scope(|environment| {
+                for (variable, position) in loop_vars {
+                    environment.add_identifier(variable, Type::Int, position)?;
+                }
+                typecheck_expression(body, environment)
+            })?;
 
             // Create array type
             let array_type = Type::Array {
@@ -797,13 +761,11 @@ fn typecheck_expression<'a>(
                 ));
             }
 
-            // Create a new environment for loop variables
-            let loop_scope = range.first().unwrap().0;
             let mut loop_vars = Vec::new();
 
-            // Add loop variables to scope
+            // Bounds are checked outside the scope of the loop variables.
             for (variable, bound) in range {
-                let limit_type = typecheck_expression(bound, scope, environment)?;
+                let limit_type = typecheck_expression(bound, environment)?;
 
                 if !types_equal(&limit_type, &Type::Int) {
                     return Err(TypeError::new(
@@ -815,18 +777,12 @@ fn typecheck_expression<'a>(
                 loop_vars.push((variable, bound.position));
             }
 
-            // Create a new environment for loop variables
-            environment.add_scope(loop_scope, scope);
-
-            for var in loop_vars {
-                environment.add_identifier(loop_scope, var.0, Type::Int, var.1)?;
-            }
-
-            // Type check the body
-            let body_type = typecheck_expression(body, loop_scope, environment)?;
-
-            // Remove the loop variables from the environment
-            environment.remove_scope(loop_scope);
+            let body_type = environment.with_scope(|environment| {
+                for (variable, position) in loop_vars {
+                    environment.add_identifier(variable, Type::Int, position)?;
+                }
+                typecheck_expression(body, environment)
+            })?;
 
             // Check if body type is numeric (int or float)
             if !matches!(body_type, Type::Int | Type::Float) {
