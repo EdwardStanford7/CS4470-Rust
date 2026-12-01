@@ -91,7 +91,7 @@ impl<'a> AsmFunction<'a> {
         _ = write!(&mut self.body, "\n\t{}", string);
     }
 
-    fn add_shadow_expr(&mut self, expr: &Expression<'a>) {
+    fn add_shadow_expr(&mut self, expr: &Expression<'a, '_>) {
         self.add_shadow_type(&expr.resolved_type);
     }
 
@@ -160,7 +160,7 @@ impl<'a> AsmFunction<'a> {
         ));
     }
 
-    fn pad_shadow_with_all(&mut self, arguments: &[Expression<'a>]) -> bool {
+    fn pad_shadow_with_all(&mut self, arguments: &[&Expression<'a, '_>]) -> bool {
         let mut total_stack_param_size = 0;
         let mut int_params = 0;
         let mut float_params = 0;
@@ -192,7 +192,7 @@ impl<'a> AsmFunction<'a> {
         padded
     }
 
-    fn pad_shadow_with(&mut self, arguments: &Expression<'a>) {
+    fn pad_shadow_with(&mut self, arguments: &Expression<'a, '_>) {
         self.add_shadow_type(&arguments.resolved_type);
         self.pad_shadow();
         self.remove_shadow();
@@ -257,7 +257,7 @@ impl<'a> AssemblyGenerator<'a> {
         }
     }
 
-    pub fn generate_assembly(&mut self, commands: Vec<Command<'a>>) -> String {
+    pub fn generate_assembly(&mut self, commands: &[&Command<'a, '_>]) -> String {
         let mut main_function = AsmFunction::new();
         self.offsets.insert("args".to_string(), (-16, false));
         self.offsets.insert("argnum".to_string(), (-16, false));
@@ -274,7 +274,7 @@ impl<'a> AssemblyGenerator<'a> {
         main_function.push_comment("end of jpl_main prelude");
         for command in commands {
             main_function.push_assert();
-            self.generate_command(&mut main_function, &command);
+            self.generate_command(&mut main_function, command);
             main_function.print_shadow_stack();
             assert!(
                 main_function.pop_assert_opt(vec![0, 1]),
@@ -304,7 +304,7 @@ impl<'a> AssemblyGenerator<'a> {
     fn generate_statement(
         &mut self,
         asm_function: &mut AsmFunction<'a>,
-        statement: &Statement<'a>,
+        statement: &Statement<'a, '_>,
     ) {
         match &statement.node {
             StatementType::Return { value } => {
@@ -362,8 +362,8 @@ impl<'a> AssemblyGenerator<'a> {
         }
     }
 
-    fn generate_command(&mut self, asm_function: &mut AsmFunction<'a>, command: &Command<'a>) {
-        match command.node.as_ref() {
+    fn generate_command(&mut self, asm_function: &mut AsmFunction<'a>, command: &Command<'a, '_>) {
+        match &command.node {
             CommandType::Show { expression } => {
                 asm_function.push_comment("show start");
                 asm_function.push_assert();
@@ -612,7 +612,7 @@ impl<'a> AssemblyGenerator<'a> {
         &mut self,
         asm_function: &mut AsmFunction<'a>,
         variable: &LValue<'_>,
-        rvalue: &Expression<'a>,
+        rvalue: &Expression<'a, '_>,
         in_statement: bool,
     ) {
         asm_function.push_assert();
@@ -644,10 +644,10 @@ impl<'a> AssemblyGenerator<'a> {
     fn generate_expression(
         &mut self,
         asm_function: &mut AsmFunction<'a>,
-        expression: &Expression<'a>,
+        expression: &Expression<'a, '_>,
         in_statement: bool,
     ) {
-        match expression.node.as_ref() {
+        match &expression.node {
             ExpressionType::Int { value } => {
                 asm_function.push_assert();
                 self.insert_int_constant(asm_function, *value);
@@ -753,13 +753,13 @@ impl<'a> AssemblyGenerator<'a> {
 
                 // Multiplication optimization
                 if self.optimization_level > 0 && *operator == "*" {
-                    if let ExpressionType::Int { value: value_1 } = left.node.as_ref() {
+                    if let ExpressionType::Int { value: value_1 } = &left.node {
                         if (Self::is_32_bit(value_1) || (*value_1 as u64).is_power_of_two())
                             && *value_1 != 0
                         {
                             self.generate_expression(asm_function, right, in_statement);
 
-                            if let ExpressionType::Int { value: value_2 } = right.node.as_ref() {
+                            if let ExpressionType::Int { value: value_2 } = &right.node {
                                 if (Self::is_32_bit(value_2) || (*value_2 as u64).is_power_of_two())
                                     && *value_2 != 0
                                     && *value_1 != 1
@@ -796,7 +796,7 @@ impl<'a> AssemblyGenerator<'a> {
                             assert!(asm_function.pop_assert(1), "\n\n{}", asm_function.body);
                             return;
                         }
-                    } else if let ExpressionType::Int { value: value_2 } = right.node.as_ref() {
+                    } else if let ExpressionType::Int { value: value_2 } = &right.node {
                         if (Self::is_32_bit(value_2) && (*value_2 as u64).is_power_of_two())
                             && *value_2 != 0
                         {
@@ -1000,8 +1000,8 @@ impl<'a> AssemblyGenerator<'a> {
                 // Boolean to integer casts
                 if self.optimization_level > 0 {
                     // Check if the branches are integer literals that can be optimized
-                    if let ExpressionType::Int { value: value_1 } = then_branch.node.as_ref() {
-                        if let ExpressionType::Int { value: value_2 } = else_branch.node.as_ref() {
+                    if let ExpressionType::Int { value: value_1 } = &then_branch.node {
+                        if let ExpressionType::Int { value: value_2 } = &else_branch.node {
                             if *value_1 == 1 && *value_2 == 0 {
                                 assert!(asm_function.pop_assert(1), "\n\n{}", asm_function.body);
                                 return;
@@ -1029,7 +1029,7 @@ impl<'a> AssemblyGenerator<'a> {
                 assert!(asm_function.pop_assert(1), "\n\n{}", asm_function.body);
             }
             ExpressionType::ArrayIndex { array, indices } => {
-                if let ExpressionType::Variable { name } = array.node.as_ref() {
+                if let ExpressionType::Variable { name } = &array.node {
                     let (offset, from_main) = self.offsets.get(*name).unwrap();
                     if self.optimization_level > 0 && !(*from_main && in_statement) {
                         asm_function.push_comment("array index optimization");
@@ -1108,7 +1108,7 @@ impl<'a> AssemblyGenerator<'a> {
                 if let ExpressionType::SumLoop {
                     range: sum_range,
                     body: sum_body,
-                } = body.node.as_ref()
+                } = &body.node
                 {
                     if self.optimization_level > 2 && Self::tensor_optimizable_expressions(sum_body)
                     {
@@ -1338,8 +1338,8 @@ impl<'a> AssemblyGenerator<'a> {
         }
     }
 
-    fn tensor_optimizable_expressions(sum_body: &Expression<'_>) -> bool {
-        match sum_body.node.as_ref() {
+    fn tensor_optimizable_expressions(sum_body: &Expression<'_, '_>) -> bool {
+        match &sum_body.node {
             ExpressionType::Binop {
                 operator: _,
                 left,
@@ -1364,9 +1364,9 @@ impl<'a> AssemblyGenerator<'a> {
     fn optimized_array_loop(
         &mut self,
         asm_function: &mut AsmFunction<'a>,
-        array_range: &[(&'a str, Expression<'a>)],
-        sum_range: &[(&'a str, Expression<'a>)],
-        sum_body: &Expression<'a>,
+        array_range: &[(&'a str, &Expression<'a, '_>)],
+        sum_range: &[(&'a str, &Expression<'a, '_>)],
+        sum_body: &Expression<'a, '_>,
         in_statement: bool,
     ) {
         asm_function.push_comment("tensor contraction optimization");
@@ -1542,9 +1542,9 @@ impl<'a> AssemblyGenerator<'a> {
     }
 
     fn build_traversal_graph(
-        array_range: &[(&'a str, Expression<'a>)],
-        sum_range: &[(&'a str, Expression<'a>)],
-        sum_body: &Expression<'a>,
+        array_range: &[(&'a str, &Expression<'a, '_>)],
+        sum_range: &[(&'a str, &Expression<'a, '_>)],
+        sum_body: &Expression<'a, '_>,
     ) -> DiGraphMap<&'a str, ()> {
         let mut graph: DiGraphMap<&'a str, ()> =
             DiGraphMap::with_capacity(array_range.len() + sum_range.len(), 0);
@@ -1573,9 +1573,9 @@ impl<'a> AssemblyGenerator<'a> {
 
     fn extract_edges_from_expression(
         graph: &mut DiGraphMap<&'a str, ()>,
-        expression: &Expression<'a>,
+        expression: &Expression<'a, '_>,
     ) {
-        match expression.node.as_ref() {
+        match &expression.node {
             ExpressionType::Binop {
                 operator: _,
                 left,
@@ -1586,11 +1586,9 @@ impl<'a> AssemblyGenerator<'a> {
             }
             ExpressionType::ArrayIndex { array: _, indices } => {
                 for i in 0..indices.len() {
-                    if let ExpressionType::Variable { name: name_i } = indices[i].node.as_ref() {
+                    if let ExpressionType::Variable { name: name_i } = &indices[i].node {
                         for j in (0..indices.len()).skip(i + 1) {
-                            if let ExpressionType::Variable { name: name_j } =
-                                indices[j].node.as_ref()
-                            {
+                            if let ExpressionType::Variable { name: name_j } = &indices[j].node {
                                 graph.add_edge(name_i, name_j, ());
                             }
                         }
@@ -1604,8 +1602,8 @@ impl<'a> AssemblyGenerator<'a> {
     fn optimized_array_index(
         &mut self,
         asm_function: &mut AsmFunction<'a>,
-        indices: &Vec<Expression<'a>>,
-        expression: &Expression<'a>,
+        indices: &Vec<&Expression<'a, '_>>,
+        expression: &Expression<'a, '_>,
         offset: isize,
         in_statement: bool,
     ) {
@@ -1881,7 +1879,7 @@ impl<'a> AssemblyGenerator<'a> {
     fn init_indices(
         &mut self,
         asm_function: &mut AsmFunction<'a>,
-        range: &[(&str, Expression<'_>)],
+        range: &[(&str, &Expression<'_, '_>)],
     ) {
         asm_function.push_comment("init indices");
         //rev good
@@ -1901,7 +1899,7 @@ impl<'a> AssemblyGenerator<'a> {
         &mut self,
         asm_function: &mut AsmFunction<'a>,
         in_statement: bool,
-        range: &[(&str, Expression<'a>)],
+        range: &[(&str, &Expression<'a, '_>)],
     ) {
         asm_function.push_comment("make bounds");
         range.iter().rev().for_each(|(variable, expr)| {
@@ -1918,7 +1916,7 @@ impl<'a> AssemblyGenerator<'a> {
     fn calculate_linear_index(
         &mut self,
         asm_function: &mut AsmFunction<'a>,
-        bounds: Option<&[(&'a str, Expression<'a>)]>,
+        bounds: Option<&[(&'a str, &Expression<'a, '_>)]>,
         rank: usize,
         loop_vars_offset: usize,
         bounds_offset: usize,
@@ -1930,7 +1928,7 @@ impl<'a> AssemblyGenerator<'a> {
 
             for i in 1..rank {
                 if let Some(bounds) = bounds {
-                    if let ExpressionType::Int { value } = bounds[i].1.node.as_ref() {
+                    if let ExpressionType::Int { value } = &bounds[i].1.node {
                         if Self::is_32_bit(value) || (*value as u64).is_power_of_two() {
                             asm_function.push_instruction(&format!("imul rax, {}", value));
                             asm_function.push_instruction(&format!(
@@ -1996,7 +1994,7 @@ impl<'a> AssemblyGenerator<'a> {
         &mut self,
         asm_function: &mut AsmFunction<'a>,
         name: &str,
-        expression: &Expression<'a>,
+        expression: &Expression<'a, '_>,
         in_statement: bool,
     ) {
         asm_function.push_assert();
@@ -2137,7 +2135,7 @@ fn string_replacement_optimization(code: &str) -> String {
     result
 }
 
-pub fn generate_assembly(commands: Vec<Command<'_>>, optimization_level: u8) -> String {
+pub fn generate_assembly(commands: &[&Command<'_, '_>], optimization_level: u8) -> String {
     let mut generator = AssemblyGenerator::new(optimization_level);
     let code = generator.generate_assembly(commands);
     if optimization_level > 0 {

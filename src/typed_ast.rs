@@ -4,54 +4,71 @@ pub use crate::ast::{LValue, LValueType};
 use crate::utils::Position;
 use std::fmt::{self, Display};
 
-// -------------------------------------------------------------------------------------------- Command Nodes -----------------------------------------------------------------------------------------------
-
-pub struct Command<'a> {
-    pub node: Box<CommandType<'a>>,
+/// Owns AST nodes in chunks. Dropping it also drops each node's owned vectors and types.
+/// Source text (`'src`) and node storage (`'ast`) have independent lifetimes.
+#[derive(Default)]
+pub struct AstArena<'src, 'ast> {
+    pub commands: typed_arena::Arena<Command<'src, 'ast>>,
+    pub expressions: typed_arena::Arena<Expression<'src, 'ast>>,
 }
 
-pub enum CommandType<'a> {
+impl<'src, 'ast> AstArena<'src, 'ast> {
+    pub fn with_capacity(commands: usize, expressions: usize) -> Self {
+        Self {
+            commands: typed_arena::Arena::with_capacity(commands),
+            expressions: typed_arena::Arena::with_capacity(expressions),
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------- Command Nodes -----------------------------------------------------------------------------------------------
+
+pub struct Command<'src, 'ast> {
+    pub node: CommandType<'src, 'ast>,
+}
+
+pub enum CommandType<'src, 'ast> {
     Read {
-        source: &'a str,
-        destination: LValue<'a>,
+        source: &'src str,
+        destination: LValue<'src>,
     },
     Write {
-        source: Expression<'a>,
-        destination: &'a str,
+        source: &'ast Expression<'src, 'ast>,
+        destination: &'src str,
     },
     Let {
-        variable: LValue<'a>,
-        rvalue: Expression<'a>,
+        variable: LValue<'src>,
+        rvalue: &'ast Expression<'src, 'ast>,
     },
     Assert {
-        condition: Expression<'a>,
-        message: &'a str,
+        condition: &'ast Expression<'src, 'ast>,
+        message: &'src str,
     },
     Print {
-        message: &'a str,
+        message: &'src str,
     },
     Show {
-        expression: Expression<'a>,
+        expression: &'ast Expression<'src, 'ast>,
     },
     Time {
-        command: Command<'a>,
+        command: &'ast Command<'src, 'ast>,
     },
     Function {
-        name: &'a str,
-        parameters: Vec<(LValue<'a>, Type<'a>)>,
-        return_type: Type<'a>,
-        statements: Vec<Statement<'a>>,
+        name: &'src str,
+        parameters: Vec<(LValue<'src>, Type<'src>)>,
+        return_type: Type<'src>,
+        statements: Vec<Statement<'src, 'ast>>,
         has_return: bool,
     },
     Struct {
-        name: &'a str,
-        elements: Vec<(&'a str, Type<'a>)>,
+        name: &'src str,
+        elements: Vec<(&'src str, Type<'src>)>,
     },
 }
 
-impl Display for Command<'_> {
+impl Display for Command<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.node.as_ref() {
+        match &self.node {
             CommandType::Read {
                 source,
                 destination,
@@ -118,16 +135,16 @@ impl Display for Command<'_> {
 // -------------------------------------------------------------------------------------------- Expression Nodes -----------------------------------------------------------------------------------------------
 
 #[derive(Debug)]
-pub struct Expression<'a> {
+pub struct Expression<'src, 'ast> {
     pub position: Position,
-    pub node: Box<ExpressionType<'a>>,
-    pub resolved_type: Type<'a>,
+    pub node: ExpressionType<'src, 'ast>,
+    pub resolved_type: Type<'src>,
 }
 
-pub type LoopRange<'a> = Vec<(&'a str, Expression<'a>)>;
+pub type LoopRange<'src, 'ast> = Vec<(&'src str, &'ast Expression<'src, 'ast>)>;
 
 #[derive(Debug)]
-pub enum ExpressionType<'a> {
+pub enum ExpressionType<'src, 'ast> {
     Int {
         value: i64,
     },
@@ -138,54 +155,54 @@ pub enum ExpressionType<'a> {
     False,
     Void,
     Variable {
-        name: &'a str,
+        name: &'src str,
     },
     ArrayLiteral {
-        elements: Vec<Expression<'a>>,
+        elements: Vec<&'ast Expression<'src, 'ast>>,
     },
     ArrayIndex {
-        array: Expression<'a>,
-        indices: Vec<Expression<'a>>,
+        array: &'ast Expression<'src, 'ast>,
+        indices: Vec<&'ast Expression<'src, 'ast>>,
     },
     Dot {
-        struct_variable: Expression<'a>,
-        field: &'a str,
+        struct_variable: &'ast Expression<'src, 'ast>,
+        field: &'src str,
     },
     Call {
-        function: &'a str,
-        arguments: Vec<Expression<'a>>,
+        function: &'src str,
+        arguments: Vec<&'ast Expression<'src, 'ast>>,
     },
     StructLiteral {
-        name: &'a str,
-        fields: Vec<Expression<'a>>,
+        name: &'src str,
+        fields: Vec<&'ast Expression<'src, 'ast>>,
     },
     Unop {
-        operator: &'a str,
-        expression: Expression<'a>,
+        operator: &'src str,
+        expression: &'ast Expression<'src, 'ast>,
     },
     Binop {
-        operator: &'a str,
-        left: Expression<'a>,
-        right: Expression<'a>,
+        operator: &'src str,
+        left: &'ast Expression<'src, 'ast>,
+        right: &'ast Expression<'src, 'ast>,
     },
     If {
-        condition: Expression<'a>,
-        then_branch: Expression<'a>,
-        else_branch: Expression<'a>,
+        condition: &'ast Expression<'src, 'ast>,
+        then_branch: &'ast Expression<'src, 'ast>,
+        else_branch: &'ast Expression<'src, 'ast>,
     },
     ArrayLoop {
-        range: LoopRange<'a>,
-        body: Expression<'a>,
+        range: LoopRange<'src, 'ast>,
+        body: &'ast Expression<'src, 'ast>,
     },
     SumLoop {
-        range: LoopRange<'a>,
-        body: Expression<'a>,
+        range: LoopRange<'src, 'ast>,
+        body: &'ast Expression<'src, 'ast>,
     },
 }
 
-impl Display for Expression<'_> {
+impl Display for Expression<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.node.as_ref() {
+        match &self.node {
             ExpressionType::Int { value } => {
                 write!(f, "(IntExpr")?;
                 write_type_suffix(f, &self.resolved_type)?;
@@ -310,25 +327,25 @@ impl Display for Expression<'_> {
 
 // -------------------------------------------------------------------------------------------- Statement Nodes -----------------------------------------------------------------------------------------------
 
-pub struct Statement<'a> {
-    pub node: StatementType<'a>,
+pub struct Statement<'src, 'ast> {
+    pub node: StatementType<'src, 'ast>,
 }
 
-pub enum StatementType<'a> {
+pub enum StatementType<'src, 'ast> {
     Let {
-        variable: LValue<'a>,
-        rvalue: Expression<'a>,
+        variable: LValue<'src>,
+        rvalue: &'ast Expression<'src, 'ast>,
     },
     Assert {
-        condition: Expression<'a>,
-        message: &'a str,
+        condition: &'ast Expression<'src, 'ast>,
+        message: &'src str,
     },
     Return {
-        value: Expression<'a>,
+        value: &'ast Expression<'src, 'ast>,
     },
 }
 
-impl Display for Statement<'_> {
+impl Display for Statement<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.node {
             StatementType::Let { variable, rvalue } => {
@@ -347,22 +364,22 @@ impl Display for Statement<'_> {
 // -------------------------------------------------------------------------------------------- Type Nodes -----------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Type<'a> {
+pub enum Type<'src> {
     Int,
     Float,
     Bool,
     Void,
     Struct {
-        name: &'a str,
-        elements: Vec<(&'a str, Type<'a>)>,
+        name: &'src str,
+        elements: Vec<(&'src str, Type<'src>)>,
     },
     Array {
-        element_type: Box<Type<'a>>,
+        element_type: Box<Type<'src>>,
         rank: usize,
     },
     Function {
-        param_types: Vec<Type<'a>>,
-        return_type: Box<Type<'a>>,
+        param_types: Vec<Type<'src>>,
+        return_type: Box<Type<'src>>,
     },
 }
 

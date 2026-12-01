@@ -1,17 +1,22 @@
 use crate::ast::*;
 use crate::utils::*;
 
-struct Parser<'a> {
-    tokens: Vec<Token<'a>>,
+struct Parser<'src, 'ast> {
+    arena: &'ast AstArena<'src, 'ast>,
+    tokens: Vec<Token<'src>>,
     index: usize,
 }
 
-impl<'a> Parser<'a> {
-    fn new(tokens: Vec<Token<'a>>) -> Self {
-        Self { tokens, index: 0 }
+impl<'src, 'ast> Parser<'src, 'ast> {
+    fn new(tokens: Vec<Token<'src>>, arena: &'ast AstArena<'src, 'ast>) -> Self {
+        Self {
+            tokens,
+            arena,
+            index: 0,
+        }
     }
 
-    fn parse(&mut self) -> Result<Vec<Command<'a>>, ParseError> {
+    fn parse(&mut self) -> Result<Vec<&'ast Command<'src, 'ast>>, ParseError> {
         let mut commands = Vec::new();
 
         if self.peek_token().token_type == TokenType::Newline {
@@ -45,8 +50,8 @@ impl<'a> Parser<'a> {
 
     fn expect_token_match(
         &mut self,
-        does_match: impl Fn(&TokenType<'a>) -> bool,
-    ) -> Result<(Position, &'a str), ParseError> {
+        does_match: impl Fn(&TokenType<'src>) -> bool,
+    ) -> Result<(Position, &'src str), ParseError> {
         let token = &self.tokens[self.index];
         self.index += 1;
 
@@ -69,16 +74,16 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn peek_token(&self) -> &Token<'a> {
+    fn peek_token(&self) -> &Token<'src> {
         self.tokens.get(self.index).unwrap()
     }
 
-    fn peek_next_token(&self) -> &Token<'a> {
+    fn peek_next_token(&self) -> &Token<'src> {
         self.tokens.get(self.index + 1).unwrap()
     }
 
     // ----------------------------------------------------------------------------------- Command Parsers ----------------------------------------------------------------------------------------------
-    fn parse_command(&mut self) -> Result<Command<'a>, ParseError> {
+    fn parse_command(&mut self) -> Result<&'ast Command<'src, 'ast>, ParseError> {
         match self.peek_token().token_type {
             TokenType::Read => {
                 let position = self.expect_token(TokenType::Read)?;
@@ -88,13 +93,13 @@ impl<'a> Parser<'a> {
                 self.expect_token(TokenType::To)?;
                 let destination = self.parse_lvalue()?;
 
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position,
-                    node: Box::new(CommandType::Read {
+                    node: CommandType::Read {
                         source,
                         destination,
-                    }),
-                })
+                    },
+                }))
             }
             TokenType::Write => {
                 let position = self.expect_token(TokenType::Write)?;
@@ -104,13 +109,13 @@ impl<'a> Parser<'a> {
                 let (_, destination) = self
                     .expect_token_match(|token_type| matches!(token_type, TokenType::String(_)))?;
 
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position,
-                    node: Box::new(CommandType::Write {
+                    node: CommandType::Write {
                         source,
                         destination,
-                    }),
-                })
+                    },
+                }))
             }
             TokenType::Let => {
                 let position = self.expect_token(TokenType::Let)?;
@@ -118,10 +123,10 @@ impl<'a> Parser<'a> {
                 self.expect_token(TokenType::Equals)?;
                 let rvalue = self.parse_precedence1_expr()?;
 
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position,
-                    node: Box::new(CommandType::Let { variable, rvalue }),
-                })
+                    node: CommandType::Let { variable, rvalue },
+                }))
             }
             TokenType::Assert => {
                 let position = self.expect_token(TokenType::Assert)?;
@@ -129,35 +134,35 @@ impl<'a> Parser<'a> {
                 self.expect_token(TokenType::Comma)?;
                 let (_, message) = self
                     .expect_token_match(|token_type| matches!(token_type, TokenType::String(_)))?;
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position,
-                    node: Box::new(CommandType::Assert { condition, message }),
-                })
+                    node: CommandType::Assert { condition, message },
+                }))
             }
             TokenType::Print => {
                 let position = self.expect_token(TokenType::Print)?;
                 let (_, message) = self
                     .expect_token_match(|token_type| matches!(token_type, TokenType::String(_)))?;
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position,
-                    node: Box::new(CommandType::Print { message }),
-                })
+                    node: CommandType::Print { message },
+                }))
             }
             TokenType::Show => {
                 let position = self.expect_token(TokenType::Show)?;
                 let expression = self.parse_precedence1_expr()?;
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position,
-                    node: Box::new(CommandType::Show { expression }),
-                })
+                    node: CommandType::Show { expression },
+                }))
             }
             TokenType::Time => {
                 let position = self.expect_token(TokenType::Time)?;
                 let command = self.parse_command()?;
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position,
-                    node: Box::new(CommandType::Time { command }),
-                })
+                    node: CommandType::Time { command },
+                }))
             }
             TokenType::Struct => {
                 let start_position = self.expect_token(TokenType::Struct)?;
@@ -178,10 +183,10 @@ impl<'a> Parser<'a> {
                     elements.push((field_name, field_type));
                 }
                 self.expect_token(TokenType::RCurly)?;
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position: start_position,
-                    node: Box::new(CommandType::Struct { name, elements }),
-                })
+                    node: CommandType::Struct { name, elements },
+                }))
             }
             TokenType::Fn => {
                 let start_position = self.expect_token(TokenType::Fn)?;
@@ -216,15 +221,15 @@ impl<'a> Parser<'a> {
                     self.expect_token(TokenType::Newline)?;
                 }
                 self.expect_token(TokenType::RCurly)?;
-                Ok(Command {
+                Ok(self.arena.commands.alloc(Command {
                     position: start_position,
-                    node: Box::new(CommandType::Function {
+                    node: CommandType::Function {
                         name,
                         parameters,
                         return_type,
                         statements,
-                    }),
-                })
+                    },
+                }))
             }
             _ => Err(ParseError::new(
                 format!("Expected command, got {}", self.peek_token()),
@@ -237,7 +242,7 @@ impl<'a> Parser<'a> {
     fn parse_comma_separated_exprs(
         &mut self,
         end_token: TokenType,
-    ) -> Result<Vec<Expression<'a>>, ParseError> {
+    ) -> Result<Vec<&'ast Expression<'src, 'ast>>, ParseError> {
         let mut elements = Vec::new();
         // First element.
         elements.push(self.parse_precedence1_expr()?);
@@ -250,25 +255,25 @@ impl<'a> Parser<'a> {
 
     fn parse_dot_expr(
         &mut self,
-        struct_variable: Expression<'a>,
-    ) -> Result<Expression<'a>, ParseError> {
+        struct_variable: &'ast Expression<'src, 'ast>,
+    ) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         let position = self.expect_token(TokenType::Dot)?;
         let (_, field) =
             self.expect_token_match(|token_type| matches!(token_type, TokenType::Variable(_)))?;
 
-        Ok(Expression {
+        Ok(self.arena.expressions.alloc(Expression {
             position,
-            node: Box::new(ExpressionType::Dot {
+            node: ExpressionType::Dot {
                 struct_variable,
                 field,
-            }),
-        })
+            },
+        }))
     }
 
     fn parse_array_index_expr(
         &mut self,
-        array: Expression<'a>,
-    ) -> Result<Expression<'a>, ParseError> {
+        array: &'ast Expression<'src, 'ast>,
+    ) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         let position = self.expect_token(TokenType::LSquare)?;
 
         let indices = if self.peek_token().token_type == TokenType::RSquare {
@@ -279,13 +284,15 @@ impl<'a> Parser<'a> {
 
         self.expect_token(TokenType::RSquare)?;
 
-        Ok(Expression {
+        Ok(self.arena.expressions.alloc(Expression {
             position,
-            node: Box::new(ExpressionType::ArrayIndex { array, indices }),
-        })
+            node: ExpressionType::ArrayIndex { array, indices },
+        }))
     }
 
-    fn parse_range_variable(&mut self) -> Result<(&'a str, Expression<'a>), ParseError> {
+    fn parse_range_variable(
+        &mut self,
+    ) -> Result<(&'src str, &'ast Expression<'src, 'ast>), ParseError> {
         let (_, variable) =
             self.expect_token_match(|token_type| matches!(token_type, TokenType::Variable(_)))?;
         self.expect_token(TokenType::Colon)?;
@@ -293,7 +300,10 @@ impl<'a> Parser<'a> {
         Ok((variable, expr))
     }
 
-    fn parse_loop_expr(&mut self, loop_type: TokenType) -> Result<Expression<'a>, ParseError> {
+    fn parse_loop_expr(
+        &mut self,
+        loop_type: TokenType,
+    ) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         let position = self.expect_token(loop_type.clone())?;
         self.expect_token(TokenType::LSquare)?;
         let mut range = Vec::new();
@@ -313,32 +323,32 @@ impl<'a> Parser<'a> {
 
         // Create the appropriate expression type
         let node = match loop_type {
-            TokenType::Array => Box::new(ExpressionType::ArrayLoop { range, body }),
-            TokenType::Sum => Box::new(ExpressionType::SumLoop { range, body }),
+            TokenType::Array => ExpressionType::ArrayLoop { range, body },
+            TokenType::Sum => ExpressionType::SumLoop { range, body },
             _ => unreachable!(), // This should never happen given the function's intended use
         };
 
-        Ok(Expression { position, node })
+        Ok(self.arena.expressions.alloc(Expression { position, node }))
     }
 
-    fn parse_if_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_if_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         let position = self.expect_token(TokenType::If)?;
         let condition = self.parse_precedence1_expr()?;
         self.expect_token(TokenType::Then)?;
         let then_branch = self.parse_precedence1_expr()?;
         self.expect_token(TokenType::Else)?;
         let else_branch = self.parse_precedence1_expr()?;
-        Ok(Expression {
+        Ok(self.arena.expressions.alloc(Expression {
             position,
-            node: Box::new(ExpressionType::If {
+            node: ExpressionType::If {
                 condition,
                 then_branch,
                 else_branch,
-            }),
-        })
+            },
+        }))
     }
 
-    fn parse_precedence7_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_precedence7_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         match self.peek_token().token_type {
             TokenType::IntVal(_) => {
                 // Inline parse_int_expr
@@ -350,10 +360,10 @@ impl<'a> Parser<'a> {
                         position,
                     )
                 })?;
-                Ok(Expression {
+                Ok(self.arena.expressions.alloc(Expression {
                     position,
-                    node: Box::new(ExpressionType::Int { value }),
-                })
+                    node: ExpressionType::Int { value },
+                }))
             }
             TokenType::FloatVal(_) => {
                 // Inline parse_float_expr
@@ -372,26 +382,26 @@ impl<'a> Parser<'a> {
                         position,
                     ));
                 }
-                Ok(Expression {
+                Ok(self.arena.expressions.alloc(Expression {
                     position,
-                    node: Box::new(ExpressionType::Float { value }),
-                })
+                    node: ExpressionType::Float { value },
+                }))
             }
             TokenType::True => {
                 // Inline parse_true_expr
                 let position = self.expect_token(TokenType::True)?;
-                Ok(Expression {
+                Ok(self.arena.expressions.alloc(Expression {
                     position,
-                    node: Box::new(ExpressionType::True),
-                })
+                    node: ExpressionType::True,
+                }))
             }
             TokenType::False => {
                 // Inline parse_false_expr
                 let position = self.expect_token(TokenType::False)?;
-                Ok(Expression {
+                Ok(self.arena.expressions.alloc(Expression {
                     position,
-                    node: Box::new(ExpressionType::False),
-                })
+                    node: ExpressionType::False,
+                }))
             }
             TokenType::Variable(_) => {
                 // Peek ahead to decide between struct literal, call, or plain variable.
@@ -412,10 +422,10 @@ impl<'a> Parser<'a> {
 
                         self.expect_token(TokenType::RCurly)?;
 
-                        Ok(Expression {
+                        Ok(self.arena.expressions.alloc(Expression {
                             position: start_position,
-                            node: Box::new(ExpressionType::StructLiteral { name, fields }),
-                        })
+                            node: ExpressionType::StructLiteral { name, fields },
+                        }))
                     }
                     TokenType::LParen => {
                         // Inline parse_call_expr
@@ -433,23 +443,23 @@ impl<'a> Parser<'a> {
 
                         self.expect_token(TokenType::RParen)?;
 
-                        Ok(Expression {
+                        Ok(self.arena.expressions.alloc(Expression {
                             position: start_position,
-                            node: Box::new(ExpressionType::Call {
+                            node: ExpressionType::Call {
                                 function,
                                 arguments,
-                            }),
-                        })
+                            },
+                        }))
                     }
                     _ => {
                         // Inline parse_variable_expr
                         let (position, name) = self.expect_token_match(|token_type| {
                             matches!(token_type, TokenType::Variable(_))
                         })?;
-                        Ok(Expression {
+                        Ok(self.arena.expressions.alloc(Expression {
                             position,
-                            node: Box::new(ExpressionType::Variable { name }),
-                        })
+                            node: ExpressionType::Variable { name },
+                        }))
                     }
                 }
             }
@@ -459,21 +469,21 @@ impl<'a> Parser<'a> {
                 // Empty array literal.
                 if self.peek_token().token_type == TokenType::RSquare {
                     self.expect_token(TokenType::RSquare)?;
-                    return Ok(Expression {
+                    return Ok(self.arena.expressions.alloc(Expression {
                         position,
-                        node: Box::new(ExpressionType::ArrayLiteral {
+                        node: ExpressionType::ArrayLiteral {
                             elements: Vec::new(),
-                        }),
-                    });
+                        },
+                    }));
                 }
 
                 let elements = self.parse_comma_separated_exprs(TokenType::RSquare)?;
                 self.expect_token(TokenType::RSquare)?;
 
-                Ok(Expression {
+                Ok(self.arena.expressions.alloc(Expression {
                     position,
-                    node: Box::new(ExpressionType::ArrayLiteral { elements }),
-                })
+                    node: ExpressionType::ArrayLiteral { elements },
+                }))
             }
             TokenType::LParen => {
                 // Inline parse_precedent_expr
@@ -485,10 +495,10 @@ impl<'a> Parser<'a> {
             TokenType::Void => {
                 // Inline parse_void_expr
                 let position = self.expect_token(TokenType::Void)?;
-                Ok(Expression {
+                Ok(self.arena.expressions.alloc(Expression {
                     position,
-                    node: Box::new(ExpressionType::Void),
-                })
+                    node: ExpressionType::Void,
+                }))
             }
             _ => Err(ParseError::new(
                 format!("{} is not a valid expression", self.peek_token().token_type),
@@ -497,7 +507,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_precedence6_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_precedence6_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         let mut expr = self.parse_precedence7_expr()?;
         loop {
             match self.peek_token().token_type {
@@ -513,7 +523,7 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
-    fn parse_precedence5_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_precedence5_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         let token = self.peek_token();
         let position = token.position;
 
@@ -522,13 +532,13 @@ impl<'a> Parser<'a> {
                 if operator == "-" || operator == "!" {
                     self.index += 1;
                     let expression = self.parse_precedence5_expr()?;
-                    return Ok(Expression {
+                    return Ok(self.arena.expressions.alloc(Expression {
                         position,
-                        node: Box::new(ExpressionType::Unop {
+                        node: ExpressionType::Unop {
                             operator,
                             expression,
-                        }),
-                    });
+                        },
+                    }));
                 }
             }
             TokenType::Array => {
@@ -552,9 +562,9 @@ impl<'a> Parser<'a> {
 
     fn parse_binary_expr(
         &mut self,
-        parse_higher_precedence: fn(&mut Self) -> Result<Expression<'a>, ParseError>,
+        parse_higher_precedence: fn(&mut Self) -> Result<&'ast Expression<'src, 'ast>, ParseError>,
         operators: &[&str],
-    ) -> Result<Expression<'a>, ParseError> {
+    ) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         let mut left = parse_higher_precedence(self)?;
 
         loop {
@@ -572,14 +582,14 @@ impl<'a> Parser<'a> {
                 })?;
 
                 let right = parse_higher_precedence(self)?;
-                left = Expression {
+                left = self.arena.expressions.alloc(Expression {
                     position: left.position,
-                    node: Box::new(ExpressionType::Binop {
+                    node: ExpressionType::Binop {
                         operator: op,
                         left,
                         right,
-                    }),
-                };
+                    },
+                });
             } else {
                 break;
             }
@@ -588,28 +598,28 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    fn parse_precedence4_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_precedence4_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         self.parse_binary_expr(Self::parse_precedence5_expr, &["*", "/", "%"])
     }
 
-    fn parse_precedence3_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_precedence3_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         self.parse_binary_expr(Self::parse_precedence4_expr, &["+", "-"])
     }
 
-    fn parse_precedence2_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_precedence2_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         self.parse_binary_expr(
             Self::parse_precedence3_expr,
             &["<", "<=", ">", ">=", "==", "!="],
         )
     }
 
-    fn parse_precedence1_expr(&mut self) -> Result<Expression<'a>, ParseError> {
+    fn parse_precedence1_expr(&mut self) -> Result<&'ast Expression<'src, 'ast>, ParseError> {
         self.parse_binary_expr(Self::parse_precedence2_expr, &["&&", "||"])
     }
 
     // ----------------------------------------------------------------------------------- Statement Parsers ----------------------------------------------------------------------------------------------
 
-    fn parse_statement(&mut self) -> Result<Statement<'a>, ParseError> {
+    fn parse_statement(&mut self) -> Result<Statement<'src, 'ast>, ParseError> {
         match self.peek_token().token_type {
             TokenType::Let => self.parse_let_statement(),
             TokenType::Assert => self.parse_assert_statement(),
@@ -621,7 +631,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_let_statement(&mut self) -> Result<Statement<'a>, ParseError> {
+    fn parse_let_statement(&mut self) -> Result<Statement<'src, 'ast>, ParseError> {
         self.expect_token(TokenType::Let)?;
         let variable = self.parse_lvalue()?;
         self.expect_token(TokenType::Equals)?;
@@ -631,7 +641,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_assert_statement(&mut self) -> Result<Statement<'a>, ParseError> {
+    fn parse_assert_statement(&mut self) -> Result<Statement<'src, 'ast>, ParseError> {
         self.expect_token(TokenType::Assert)?;
         let condition = self.parse_precedence1_expr()?;
         self.expect_token(TokenType::Comma)?;
@@ -642,7 +652,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_return_statement(&mut self) -> Result<Statement<'a>, ParseError> {
+    fn parse_return_statement(&mut self) -> Result<Statement<'src, 'ast>, ParseError> {
         self.expect_token(TokenType::Return)?;
         let value = self.parse_precedence1_expr()?;
         Ok(Statement {
@@ -652,7 +662,7 @@ impl<'a> Parser<'a> {
 
     // ----------------------------------------------------------------------------------- LValue Parsers ----------------------------------------------------------------------------------------------
 
-    fn parse_lvalue(&mut self) -> Result<LValue<'a>, ParseError> {
+    fn parse_lvalue(&mut self) -> Result<LValue<'src>, ParseError> {
         if self.peek_next_token().token_type == TokenType::LSquare {
             // Array LValue branch
             let (position, name) =
@@ -709,7 +719,7 @@ impl<'a> Parser<'a> {
 
     // ----------------------------------------------------------------------------------- TypeSyntax Parsers ----------------------------------------------------------------------------------------------
 
-    fn parse_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
+    fn parse_type(&mut self) -> Result<TypeSyntax<'src>, ParseError> {
         let mut typ = self.parse_type_terminal()?;
         while self.peek_token().token_type == TokenType::LSquare {
             typ = self.parse_array_type(typ)?;
@@ -717,7 +727,7 @@ impl<'a> Parser<'a> {
         Ok(typ)
     }
 
-    fn parse_type_terminal(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
+    fn parse_type_terminal(&mut self) -> Result<TypeSyntax<'src>, ParseError> {
         match self.peek_token().token_type {
             TokenType::Int => self.parse_int_type(),
             TokenType::Float => self.parse_float_type(),
@@ -731,27 +741,27 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_int_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
+    fn parse_int_type(&mut self) -> Result<TypeSyntax<'src>, ParseError> {
         self.expect_token(TokenType::Int)?;
         Ok(TypeSyntax::Int)
     }
 
-    fn parse_float_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
+    fn parse_float_type(&mut self) -> Result<TypeSyntax<'src>, ParseError> {
         self.expect_token(TokenType::Float)?;
         Ok(TypeSyntax::Float)
     }
 
-    fn parse_bool_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
+    fn parse_bool_type(&mut self) -> Result<TypeSyntax<'src>, ParseError> {
         self.expect_token(TokenType::Bool)?;
         Ok(TypeSyntax::Bool)
     }
 
-    fn parse_void_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
+    fn parse_void_type(&mut self) -> Result<TypeSyntax<'src>, ParseError> {
         self.expect_token(TokenType::Void)?;
         Ok(TypeSyntax::Void)
     }
 
-    fn parse_struct_type(&mut self) -> Result<TypeSyntax<'a>, ParseError> {
+    fn parse_struct_type(&mut self) -> Result<TypeSyntax<'src>, ParseError> {
         let (_, name) =
             self.expect_token_match(|token_type| matches!(token_type, TokenType::Variable(_)))?;
         Ok(TypeSyntax::Struct { name })
@@ -759,8 +769,8 @@ impl<'a> Parser<'a> {
 
     fn parse_array_type(
         &mut self,
-        element_type: TypeSyntax<'a>,
-    ) -> Result<TypeSyntax<'a>, ParseError> {
+        element_type: TypeSyntax<'src>,
+    ) -> Result<TypeSyntax<'src>, ParseError> {
         self.expect_token(TokenType::LSquare)?;
         let mut rank = 1;
         while self.peek_token().token_type == TokenType::Comma {
@@ -775,7 +785,10 @@ impl<'a> Parser<'a> {
     }
 }
 
-pub fn parse(tokens: Vec<Token<'_>>) -> Result<Vec<Command<'_>>, ParseError> {
-    let mut parser = Parser::new(tokens);
+pub fn parse<'src, 'ast>(
+    tokens: Vec<Token<'src>>,
+    arena: &'ast AstArena<'src, 'ast>,
+) -> Result<Vec<&'ast Command<'src, 'ast>>, ParseError> {
+    let mut parser = Parser::new(tokens, arena);
     parser.parse()
 }

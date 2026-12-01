@@ -2,13 +2,16 @@ use crate::ast::{self as parsed, TypeSyntax};
 use crate::typed_ast::*;
 use crate::utils::*;
 
-/// Consume parsed syntax and produce nodes whose expression types are resolved.
-pub fn typecheck(commands: Vec<parsed::Command<'_>>) -> Result<Vec<Command<'_>>, TypeError> {
+/// Read parsed syntax and allocate an independent, fully resolved typed tree.
+pub fn typecheck<'src, 'ast>(
+    commands: &[&parsed::Command<'src, '_>],
+    arena: &'ast AstArena<'src, 'ast>,
+) -> Result<Vec<&'ast Command<'src, 'ast>>, TypeError> {
     let mut environment = TypeEnvironment::new();
     populate_built_ins(&mut environment);
     commands
-        .into_iter()
-        .map(|command| typecheck_command(command, &mut environment))
+        .iter()
+        .map(|command| typecheck_command(command, &mut environment, arena))
         .collect()
 }
 
@@ -71,10 +74,10 @@ fn populate_built_ins(environment: &mut TypeEnvironment<'_>) {
     let _ = environment.add_identifier("to_int", to_int, Position::new(0, 0));
 }
 
-fn bind_lvalue<'a>(
-    lvalue: &LValue<'a>,
-    typ: Type<'a>,
-    environment: &mut TypeEnvironment<'a>,
+fn bind_lvalue<'src>(
+    lvalue: &LValue<'src>,
+    typ: Type<'src>,
+    environment: &mut TypeEnvironment<'src>,
 ) -> Result<(), TypeError> {
     match &lvalue.node {
         LValueType::Array { indices } => {
@@ -115,11 +118,11 @@ fn bind_lvalue<'a>(
     }
 }
 
-fn resolve_type<'a>(
-    typ: TypeSyntax<'a>,
-    environment: &TypeEnvironment<'a>,
+fn resolve_type<'src>(
+    typ: &TypeSyntax<'src>,
+    environment: &TypeEnvironment<'src>,
     position: Position,
-) -> Result<Type<'a>, TypeError> {
+) -> Result<Type<'src>, TypeError> {
     Ok(match typ {
         TypeSyntax::Int => Type::Int,
         TypeSyntax::Float => Type::Float,
@@ -127,8 +130,8 @@ fn resolve_type<'a>(
         TypeSyntax::Void => Type::Void,
         TypeSyntax::Struct { name } => environment.get_identifier(position, name)?,
         TypeSyntax::Array { element_type, rank } => Type::Array {
-            element_type: Box::new(resolve_type(*element_type, environment, position)?),
-            rank,
+            element_type: Box::new(resolve_type(element_type, environment, position)?),
+            rank: *rank,
         },
     })
 }
@@ -177,13 +180,14 @@ fn types_equal(t1: &Type<'_>, t2: &Type<'_>) -> bool {
     }
 }
 
-fn typecheck_command<'a>(
-    command: parsed::Command<'a>,
-    environment: &mut TypeEnvironment<'a>,
-) -> Result<Command<'a>, TypeError> {
+fn typecheck_command<'src, 'ast>(
+    command: &parsed::Command<'src, '_>,
+    environment: &mut TypeEnvironment<'src>,
+    arena: &'ast AstArena<'src, 'ast>,
+) -> Result<&'ast Command<'src, 'ast>, TypeError> {
     use parsed::CommandType as Parsed;
     let position = command.position;
-    let node = match *command.node {
+    let node = match &command.node {
         Parsed::Read {
             source,
             destination,
@@ -193,17 +197,17 @@ fn typecheck_command<'a>(
                 element_type: Box::new(rgba),
                 rank: 2,
             };
-            bind_lvalue(&destination, image_type, environment)?;
+            bind_lvalue(destination, image_type, environment)?;
             CommandType::Read {
                 source,
-                destination,
+                destination: destination.clone(),
             }
         }
         Parsed::Write {
             source,
             destination,
         } => {
-            let source = typecheck_expression(source, environment)?;
+            let source = typecheck_expression(source, environment, arena)?;
             let is_rgba_array = matches!(
                 &source.resolved_type,
                 Type::Array { element_type, rank: 2 }
@@ -221,27 +225,30 @@ fn typecheck_command<'a>(
             }
         }
         Parsed::Let { variable, rvalue } => {
-            let rvalue = typecheck_expression(rvalue, environment)?;
-            bind_lvalue(&variable, rvalue.resolved_type.clone(), environment)?;
-            CommandType::Let { variable, rvalue }
+            let rvalue = typecheck_expression(rvalue, environment, arena)?;
+            bind_lvalue(variable, rvalue.resolved_type.clone(), environment)?;
+            CommandType::Let {
+                variable: variable.clone(),
+                rvalue,
+            }
         }
         Parsed::Assert { condition, message } => {
-            let condition = typecheck_condition(condition, environment)?;
+            let condition = typecheck_condition(condition, environment, arena)?;
             CommandType::Assert { condition, message }
         }
         Parsed::Print { message } => CommandType::Print { message },
         Parsed::Show { expression } => CommandType::Show {
-            expression: typecheck_expression(expression, environment)?,
+            expression: typecheck_expression(expression, environment, arena)?,
         },
         Parsed::Time { command } => CommandType::Time {
-            command: typecheck_command(command, environment)?,
+            command: typecheck_command(command, environment, arena)?,
         },
         Parsed::Struct { name, elements } => {
             let mut resolved_elements = Vec::with_capacity(elements.len());
             for (element_name, element_type) in elements {
                 if resolved_elements
                     .iter()
-                    .any(|(name, _)| *name == element_name)
+                    .any(|(name, _)| *name == *element_name)
                 {
                     return Err(TypeError::new(
                         format!("Duplicate field name {} in struct", element_name),
@@ -249,7 +256,7 @@ fn typecheck_command<'a>(
                     ));
                 }
                 let element_type = resolve_type(element_type, environment, position)?;
-                resolved_elements.push((element_name, element_type));
+                resolved_elements.push((*element_name, element_type));
             }
             environment.add_identifier(
                 name,
@@ -272,10 +279,10 @@ fn typecheck_command<'a>(
         } => {
             let return_type = resolve_type(return_type, environment, position)?;
             let parameters = parameters
-                .into_iter()
+                .iter()
                 .map(|(param, typ)| {
                     let typ = resolve_type(typ, environment, param.position)?;
-                    Ok((param, typ))
+                    Ok((param.clone(), typ))
                 })
                 .collect::<Result<Vec<_>, TypeError>>()?;
 
@@ -294,8 +301,10 @@ fn typecheck_command<'a>(
                     bind_lvalue(param, typ.clone(), environment)?;
                 }
                 let statements = statements
-                    .into_iter()
-                    .map(|statement| typecheck_statement(statement, &return_type, environment))
+                    .iter()
+                    .map(|statement| {
+                        typecheck_statement(statement, &return_type, environment, arena)
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 let has_return = statements
                     .iter()
@@ -317,29 +326,31 @@ fn typecheck_command<'a>(
             }
         }
     };
-    Ok(Command {
-        node: Box::new(node),
-    })
+    Ok(arena.commands.alloc(Command { node }))
 }
 
-fn typecheck_statement<'a>(
-    statement: parsed::Statement<'a>,
-    return_type: &Type<'a>,
-    environment: &mut TypeEnvironment<'a>,
-) -> Result<Statement<'a>, TypeError> {
+fn typecheck_statement<'src, 'ast>(
+    statement: &parsed::Statement<'src, '_>,
+    return_type: &Type<'src>,
+    environment: &mut TypeEnvironment<'src>,
+    arena: &'ast AstArena<'src, 'ast>,
+) -> Result<Statement<'src, 'ast>, TypeError> {
     use parsed::StatementType as Parsed;
-    let node = match statement.node {
+    let node = match &statement.node {
         Parsed::Let { variable, rvalue } => {
-            let rvalue = typecheck_expression(rvalue, environment)?;
-            bind_lvalue(&variable, rvalue.resolved_type.clone(), environment)?;
-            StatementType::Let { variable, rvalue }
+            let rvalue = typecheck_expression(rvalue, environment, arena)?;
+            bind_lvalue(variable, rvalue.resolved_type.clone(), environment)?;
+            StatementType::Let {
+                variable: variable.clone(),
+                rvalue,
+            }
         }
         Parsed::Assert { condition, message } => {
-            let condition = typecheck_condition(condition, environment)?;
+            let condition = typecheck_condition(condition, environment, arena)?;
             StatementType::Assert { condition, message }
         }
         Parsed::Return { value } => {
-            let value = typecheck_expression(value, environment)?;
+            let value = typecheck_expression(value, environment, arena)?;
             if !types_equal(return_type, &value.resolved_type) {
                 return Err(TypeError::new(
                     "Type of expression does not match return type of function".into(),
@@ -352,11 +363,12 @@ fn typecheck_statement<'a>(
     Ok(Statement { node })
 }
 
-fn typecheck_condition<'a>(
-    condition: parsed::Expression<'a>,
-    environment: &mut TypeEnvironment<'a>,
-) -> Result<Expression<'a>, TypeError> {
-    let condition = typecheck_expression(condition, environment)?;
+fn typecheck_condition<'src, 'ast>(
+    condition: &parsed::Expression<'src, '_>,
+    environment: &mut TypeEnvironment<'src>,
+    arena: &'ast AstArena<'src, 'ast>,
+) -> Result<&'ast Expression<'src, 'ast>, TypeError> {
+    let condition = typecheck_expression(condition, environment, arena)?;
     if !matches!(condition.resolved_type, Type::Bool) {
         return Err(TypeError::new(
             "Asserted expression must be boolean".into(),
@@ -366,15 +378,16 @@ fn typecheck_condition<'a>(
     Ok(condition)
 }
 
-fn typecheck_expression<'a>(
-    expression: parsed::Expression<'a>,
-    environment: &mut TypeEnvironment<'a>,
-) -> Result<Expression<'a>, TypeError> {
+fn typecheck_expression<'src, 'ast>(
+    expression: &parsed::Expression<'src, '_>,
+    environment: &mut TypeEnvironment<'src>,
+    arena: &'ast AstArena<'src, 'ast>,
+) -> Result<&'ast Expression<'src, 'ast>, TypeError> {
     use parsed::ExpressionType as Parsed;
     let position = expression.position;
-    let (node, resolved_type) = match *expression.node {
-        Parsed::Int { value } => (ExpressionType::Int { value }, Type::Int),
-        Parsed::Float { value } => (ExpressionType::Float { value }, Type::Float),
+    let (node, resolved_type) = match &expression.node {
+        Parsed::Int { value } => (ExpressionType::Int { value: *value }, Type::Int),
+        Parsed::Float { value } => (ExpressionType::Float { value: *value }, Type::Float),
         Parsed::True => (ExpressionType::True, Type::Bool),
         Parsed::False => (ExpressionType::False, Type::Bool),
         Parsed::Void => (ExpressionType::Void, Type::Void),
@@ -389,15 +402,15 @@ fn typecheck_expression<'a>(
             (ExpressionType::Variable { name }, typ)
         }
         Parsed::ArrayLiteral { elements } => {
-            let mut elements = elements.into_iter();
+            let mut elements = elements.iter();
             let first = elements
                 .next()
                 .ok_or_else(|| TypeError::new("Array literal cannot be empty".into(), position))?;
-            let first = typecheck_expression(first, environment)?;
+            let first = typecheck_expression(first, environment, arena)?;
             let element_type = first.resolved_type.clone();
             let mut typed_elements = vec![first];
             for (i, element) in elements.enumerate() {
-                let element = typecheck_expression(element, environment)?;
+                let element = typecheck_expression(element, environment, arena)?;
                 if !types_equal(&element_type, &element.resolved_type) {
                     return Err(TypeError::new(
                         format!("All elements of array literal must have the same type, element {} differs", i + 1),
@@ -417,7 +430,7 @@ fn typecheck_expression<'a>(
             )
         }
         Parsed::ArrayIndex { array, indices } => {
-            let array = typecheck_expression(array, environment)?;
+            let array = typecheck_expression(array, environment, arena)?;
             let Type::Array { element_type, rank } = &array.resolved_type else {
                 return Err(TypeError::new(
                     "Expression is not an array and cannot be indexed".into(),
@@ -436,9 +449,9 @@ fn typecheck_expression<'a>(
             }
             let element_type = element_type.as_ref().clone();
             let indices = indices
-                .into_iter()
+                .iter()
                 .map(|index| {
-                    let index = typecheck_expression(index, environment)?;
+                    let index = typecheck_expression(index, environment, arena)?;
                     if !matches!(index.resolved_type, Type::Int) {
                         return Err(TypeError::new(
                             "Array indices must be integers".into(),
@@ -454,7 +467,7 @@ fn typecheck_expression<'a>(
             struct_variable,
             field,
         } => {
-            let struct_variable = typecheck_expression(struct_variable, environment)?;
+            let struct_variable = typecheck_expression(struct_variable, environment, arena)?;
             let Type::Struct { elements, .. } = &struct_variable.resolved_type else {
                 return Err(TypeError::new(
                     "Expression is not a struct and cannot be indexed into".into(),
@@ -463,7 +476,7 @@ fn typecheck_expression<'a>(
             };
             let field_type = elements
                 .iter()
-                .find(|(name, _)| *name == field)
+                .find(|(name, _)| *name == *field)
                 .map(|(_, typ)| typ.clone())
                 .ok_or_else(|| {
                     TypeError::new(format!("Struct has no field named {}", field), position)
@@ -498,11 +511,11 @@ fn typecheck_expression<'a>(
                 ));
             }
             let arguments = arguments
-                .into_iter()
+                .iter()
                 .zip(&param_types)
                 .enumerate()
                 .map(|(i, (argument, param_type))| {
-                    let argument = typecheck_expression(argument, environment)?;
+                    let argument = typecheck_expression(argument, environment, arena)?;
                     if !types_equal(&argument.resolved_type, param_type) {
                         return Err(TypeError::new(
                             format!(
@@ -542,10 +555,10 @@ fn typecheck_expression<'a>(
                 ));
             }
             let fields = fields
-                .into_iter()
+                .iter()
                 .zip(elements)
                 .map(|(field, (field_name, field_type))| {
-                    let field = typecheck_expression(field, environment)?;
+                    let field = typecheck_expression(field, environment, arena)?;
                     if !types_equal(&field.resolved_type, field_type) {
                         return Err(TypeError::new(
                             format!("Invalid type of element {} for type {}", field_name, name),
@@ -561,7 +574,7 @@ fn typecheck_expression<'a>(
             operator,
             expression,
         } => {
-            let expression = typecheck_expression(expression, environment)?;
+            let expression = typecheck_expression(expression, environment, arena)?;
             let typ = expression.resolved_type.clone();
             (
                 ExpressionType::Unop {
@@ -576,8 +589,8 @@ fn typecheck_expression<'a>(
             left,
             right,
         } => {
-            let left = typecheck_expression(left, environment)?;
-            let right = typecheck_expression(right, environment)?;
+            let left = typecheck_expression(left, environment, arena)?;
+            let right = typecheck_expression(right, environment, arena)?;
             let typ = typecheck_binop(
                 operator,
                 &left.resolved_type,
@@ -598,15 +611,15 @@ fn typecheck_expression<'a>(
             then_branch,
             else_branch,
         } => {
-            let condition = typecheck_expression(condition, environment)?;
+            let condition = typecheck_expression(condition, environment, arena)?;
             if !matches!(condition.resolved_type, Type::Bool) {
                 return Err(TypeError::new(
                     "Type of condition for if expression must be boolean".into(),
                     position,
                 ));
             }
-            let then_branch = typecheck_expression(then_branch, environment)?;
-            let else_branch = typecheck_expression(else_branch, environment)?;
+            let then_branch = typecheck_expression(then_branch, environment, arena)?;
+            let else_branch = typecheck_expression(else_branch, environment, arena)?;
             if !types_equal(&then_branch.resolved_type, &else_branch.resolved_type) {
                 return Err(TypeError::new(
                     "Type of both branches in if expression must match".into(),
@@ -630,7 +643,7 @@ fn typecheck_expression<'a>(
                     position,
                 ));
             }
-            let (range, body) = typecheck_loop(range, body, environment)?;
+            let (range, body) = typecheck_loop(range, body, environment, arena)?;
             let typ = Type::Array {
                 element_type: Box::new(body.resolved_type.clone()),
                 rank: range.len(),
@@ -644,7 +657,7 @@ fn typecheck_expression<'a>(
                     position,
                 ));
             }
-            let (range, body) = typecheck_loop(range, body, environment)?;
+            let (range, body) = typecheck_loop(range, body, environment, arena)?;
             if !matches!(body.resolved_type, Type::Int | Type::Float) {
                 return Err(TypeError::new(
                     "Cannot sum over elements that are not int or float".into(),
@@ -655,19 +668,19 @@ fn typecheck_expression<'a>(
             (ExpressionType::SumLoop { range, body }, typ)
         }
     };
-    Ok(Expression {
+    Ok(arena.expressions.alloc(Expression {
         position,
-        node: Box::new(node),
+        node,
         resolved_type,
-    })
+    }))
 }
 
-fn typecheck_binop<'a>(
+fn typecheck_binop<'src>(
     operator: &str,
-    left: &Type<'a>,
-    right: &Type<'a>,
+    left: &Type<'src>,
+    right: &Type<'src>,
     position: Position,
-) -> Result<Type<'a>, TypeError> {
+) -> Result<Type<'src>, TypeError> {
     if !types_equal(left, right) {
         return Err(TypeError::new(
             "Left and right hand operators need to have the same type".into(),
@@ -708,29 +721,30 @@ fn typecheck_binop<'a>(
 }
 
 // Loop bounds use the enclosing scope; only the body can see the new indices.
-fn typecheck_loop<'a>(
-    range: Vec<(&'a str, parsed::Expression<'a>)>,
-    body: parsed::Expression<'a>,
-    environment: &mut TypeEnvironment<'a>,
-) -> Result<(LoopRange<'a>, Expression<'a>), TypeError> {
+fn typecheck_loop<'src, 'ast>(
+    range: &[(&'src str, &parsed::Expression<'src, '_>)],
+    body: &parsed::Expression<'src, '_>,
+    environment: &mut TypeEnvironment<'src>,
+    arena: &'ast AstArena<'src, 'ast>,
+) -> Result<(LoopRange<'src, 'ast>, &'ast Expression<'src, 'ast>), TypeError> {
     let range = range
-        .into_iter()
+        .iter()
         .map(|(variable, bound)| {
-            let bound = typecheck_expression(bound, environment)?;
+            let bound = typecheck_expression(bound, environment, arena)?;
             if !matches!(bound.resolved_type, Type::Int) {
                 return Err(TypeError::new(
                     "Cannot iterate to non-integer value".into(),
                     bound.position,
                 ));
             }
-            Ok((variable, bound))
+            Ok((*variable, bound))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let body = environment.with_scope(|environment| {
         for (variable, bound) in &range {
             environment.add_identifier(variable, Type::Int, bound.position)?;
         }
-        typecheck_expression(body, environment)
+        typecheck_expression(body, environment, arena)
     })?;
     Ok((range, body))
 }
@@ -740,23 +754,35 @@ mod tests {
     use super::*;
     use crate::{lexer, parser};
 
-    fn parse(source: &str) -> Vec<parsed::Command<'_>> {
+    fn parse<'src, 'ast>(
+        source: &'src str,
+        arena: &'ast parsed::AstArena<'src, 'ast>,
+    ) -> Vec<&'ast parsed::Command<'src, 'ast>> {
         let tokens = lexer::lex(source).unwrap_or_else(|err| panic!("{err}"));
-        parser::parse(tokens).unwrap_or_else(|err| panic!("{err}"))
+        parser::parse(tokens, arena).unwrap_or_else(|err| panic!("{err}"))
     }
 
-    fn check(source: &str) -> Vec<Command<'_>> {
-        typecheck(parse(source)).unwrap_or_else(|err| panic!("{err}"))
+    // Returning typed nodes after the parsed arena is dropped also checks that
+    // lowering does not accidentally retain references into parsed storage.
+    fn check<'src, 'ast>(
+        source: &'src str,
+        arena: &'ast AstArena<'src, 'ast>,
+    ) -> Vec<&'ast Command<'src, 'ast>> {
+        let parsed_arena = parsed::AstArena::default();
+        let parsed = parse(source, &parsed_arena);
+        typecheck(&parsed, arena).unwrap_or_else(|err| panic!("{err}"))
     }
 
     #[test]
     fn lowering_preserves_syntax_and_annotates_nested_expressions() {
-        let parsed = parse("show 1 + 2\n");
+        let parsed_arena = parsed::AstArena::default();
+        let typed_arena = AstArena::default();
+        let parsed = parse("show 1 + 2\n", &parsed_arena);
         assert_eq!(
             parsed[0].to_string(),
             "(ShowCmd (BinopExpr (IntExpr 1) + (IntExpr 2)))"
         );
-        let typed = typecheck(parsed).unwrap_or_else(|err| panic!("{err}"));
+        let typed = typecheck(&parsed, &typed_arena).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             typed[0].to_string(),
             "(ShowCmd (BinopExpr (IntType) (IntExpr (IntType) 1) + (IntExpr (IntType) 2)))"
@@ -765,13 +791,14 @@ mod tests {
 
     #[test]
     fn named_types_are_resolved_through_declarations_arrays_and_field_access() {
-        let commands = check("struct Point {\nx : int\n}\nstruct Shape {\npoints : Point[]\n}\nfn first(s : Shape) : Point {\nreturn s.points[0]\n}\nshow first(Shape { [Point { 7 }] }).x\n");
+        let arena = AstArena::default();
+        let commands = check("struct Point {\nx : int\n}\nstruct Shape {\npoints : Point[]\n}\nfn first(s : Shape) : Point {\nreturn s.points[0]\n}\nshow first(Shape { [Point { 7 }] }).x\n", &arena);
         let CommandType::Function {
             parameters,
             return_type,
             statements,
             ..
-        } = commands[2].node.as_ref()
+        } = &commands[2].node
         else {
             panic!("expected function");
         };
@@ -793,7 +820,7 @@ mod tests {
             panic!("expected return");
         };
         assert_eq!(value.resolved_type, point);
-        let CommandType::Show { expression } = commands[3].node.as_ref() else {
+        let CommandType::Show { expression } = &commands[3].node else {
             panic!("expected show");
         };
         assert_eq!(expression.resolved_type, Type::Int);
@@ -801,18 +828,37 @@ mod tests {
 
     #[test]
     fn typed_functions_record_explicit_and_implicit_returns() {
-        let commands = check("fn empty() : void {\n}\nfn explicit() : void {\nreturn void\n}\nfn recursive(n : int) : int {\nreturn if n == 0 then n else recursive(n - 1)\n}\n");
+        let arena = AstArena::default();
+        let commands = check("fn empty() : void {\n}\nfn explicit() : void {\nreturn void\n}\nfn recursive(n : int) : int {\nreturn if n == 0 then n else recursive(n - 1)\n}\n", &arena);
         let returns: Vec<_> = commands
             .iter()
             .map(|command| {
-                let CommandType::Function { has_return, .. } = command.node.as_ref() else {
+                let CommandType::Function { has_return, .. } = &command.node else {
                     panic!("expected function");
                 };
                 *has_return
             })
             .collect();
         assert_eq!(returns, [false, true, true]);
-        assert!(typecheck(parse("fn missing() : int {\n}\n")).is_err());
-        assert!(typecheck(parse("fn wrong() : int {\nreturn true\n}\n")).is_err());
+        let parsed_arena = parsed::AstArena::default();
+        assert!(typecheck(&parse("fn missing() : int {\n}\n", &parsed_arena), &arena).is_err());
+        assert!(typecheck(
+            &parse("fn wrong() : int {\nreturn true\n}\n", &parsed_arena),
+            &arena
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn nodes_survive_arena_growth_and_parsed_storage_release() {
+        let source = "show [1, 2]\n".repeat(2_000);
+        let arena = AstArena::default();
+        let commands = check(&source, &arena);
+        assert_eq!(commands.len(), 2_000);
+        assert_eq!(arena.commands.len(), 2_000);
+        assert_eq!(arena.expressions.len(), 6_000);
+        let expected = "(ShowCmd (ArrayLiteralExpr (ArrayType (IntType) 1) (IntExpr (IntType) 1) (IntExpr (IntType) 2)))";
+        assert_eq!(commands[0].to_string(), expected);
+        assert_eq!(commands[1_999].to_string(), expected);
     }
 }

@@ -3,54 +3,62 @@
 use crate::utils::Position;
 use std::fmt::{self, Display};
 
+/// Owns AST nodes in chunks. Dropping it also drops each node's owned vectors and types.
+/// Source text (`'src`) and node storage (`'ast`) have independent lifetimes.
+#[derive(Default)]
+pub struct AstArena<'src, 'ast> {
+    pub commands: typed_arena::Arena<Command<'src, 'ast>>,
+    pub expressions: typed_arena::Arena<Expression<'src, 'ast>>,
+}
+
 // -------------------------------------------------------------------------------------------- Command Nodes -----------------------------------------------------------------------------------------------
 
-pub struct Command<'a> {
+pub struct Command<'src, 'ast> {
     pub position: Position,
-    pub node: Box<CommandType<'a>>,
+    pub node: CommandType<'src, 'ast>,
 }
 
-pub enum CommandType<'a> {
+pub enum CommandType<'src, 'ast> {
     Read {
-        source: &'a str,
-        destination: LValue<'a>,
+        source: &'src str,
+        destination: LValue<'src>,
     },
     Write {
-        source: Expression<'a>,
-        destination: &'a str,
+        source: &'ast Expression<'src, 'ast>,
+        destination: &'src str,
     },
     Let {
-        variable: LValue<'a>,
-        rvalue: Expression<'a>,
+        variable: LValue<'src>,
+        rvalue: &'ast Expression<'src, 'ast>,
     },
     Assert {
-        condition: Expression<'a>,
-        message: &'a str,
+        condition: &'ast Expression<'src, 'ast>,
+        message: &'src str,
     },
     Print {
-        message: &'a str,
+        message: &'src str,
     },
     Show {
-        expression: Expression<'a>,
+        expression: &'ast Expression<'src, 'ast>,
     },
     Time {
-        command: Command<'a>,
+        command: &'ast Command<'src, 'ast>,
     },
     Function {
-        name: &'a str,
-        parameters: Vec<(LValue<'a>, TypeSyntax<'a>)>,
-        return_type: TypeSyntax<'a>,
-        statements: Vec<Statement<'a>>,
+        name: &'src str,
+        parameters: Vec<(LValue<'src>, TypeSyntax<'src>)>,
+        return_type: TypeSyntax<'src>,
+        statements: Vec<Statement<'src, 'ast>>,
     },
     Struct {
-        name: &'a str,
-        elements: Vec<(&'a str, TypeSyntax<'a>)>,
+        name: &'src str,
+        elements: Vec<(&'src str, TypeSyntax<'src>)>,
     },
 }
 
-impl Display for Command<'_> {
+impl Display for Command<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.node.as_ref() {
+        match &self.node {
             CommandType::Read {
                 source,
                 destination,
@@ -116,13 +124,13 @@ impl Display for Command<'_> {
 // -------------------------------------------------------------------------------------------- Expression Nodes -----------------------------------------------------------------------------------------------
 
 #[derive(Debug)]
-pub struct Expression<'a> {
+pub struct Expression<'src, 'ast> {
     pub position: Position,
-    pub node: Box<ExpressionType<'a>>,
+    pub node: ExpressionType<'src, 'ast>,
 }
 
 #[derive(Debug)]
-pub enum ExpressionType<'a> {
+pub enum ExpressionType<'src, 'ast> {
     Int {
         value: i64,
     },
@@ -133,54 +141,54 @@ pub enum ExpressionType<'a> {
     False,
     Void,
     Variable {
-        name: &'a str,
+        name: &'src str,
     },
     ArrayLiteral {
-        elements: Vec<Expression<'a>>,
+        elements: Vec<&'ast Expression<'src, 'ast>>,
     },
     ArrayIndex {
-        array: Expression<'a>,
-        indices: Vec<Expression<'a>>,
+        array: &'ast Expression<'src, 'ast>,
+        indices: Vec<&'ast Expression<'src, 'ast>>,
     },
     Dot {
-        struct_variable: Expression<'a>,
-        field: &'a str,
+        struct_variable: &'ast Expression<'src, 'ast>,
+        field: &'src str,
     },
     Call {
-        function: &'a str,
-        arguments: Vec<Expression<'a>>,
+        function: &'src str,
+        arguments: Vec<&'ast Expression<'src, 'ast>>,
     },
     StructLiteral {
-        name: &'a str,
-        fields: Vec<Expression<'a>>,
+        name: &'src str,
+        fields: Vec<&'ast Expression<'src, 'ast>>,
     },
     Unop {
-        operator: &'a str,
-        expression: Expression<'a>,
+        operator: &'src str,
+        expression: &'ast Expression<'src, 'ast>,
     },
     Binop {
-        operator: &'a str,
-        left: Expression<'a>,
-        right: Expression<'a>,
+        operator: &'src str,
+        left: &'ast Expression<'src, 'ast>,
+        right: &'ast Expression<'src, 'ast>,
     },
     If {
-        condition: Expression<'a>,
-        then_branch: Expression<'a>,
-        else_branch: Expression<'a>,
+        condition: &'ast Expression<'src, 'ast>,
+        then_branch: &'ast Expression<'src, 'ast>,
+        else_branch: &'ast Expression<'src, 'ast>,
     },
     ArrayLoop {
-        range: Vec<(&'a str, Expression<'a>)>,
-        body: Expression<'a>,
+        range: Vec<(&'src str, &'ast Expression<'src, 'ast>)>,
+        body: &'ast Expression<'src, 'ast>,
     },
     SumLoop {
-        range: Vec<(&'a str, Expression<'a>)>,
-        body: Expression<'a>,
+        range: Vec<(&'src str, &'ast Expression<'src, 'ast>)>,
+        body: &'ast Expression<'src, 'ast>,
     },
 }
 
-impl Display for Expression<'_> {
+impl Display for Expression<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.node.as_ref() {
+        match &self.node {
             ExpressionType::Int { value } => {
                 write!(f, "(IntExpr")?;
                 write!(f, " {})", value)
@@ -289,25 +297,25 @@ impl Display for Expression<'_> {
 
 // -------------------------------------------------------------------------------------------- Statement Nodes -----------------------------------------------------------------------------------------------
 
-pub struct Statement<'a> {
-    pub node: StatementType<'a>,
+pub struct Statement<'src, 'ast> {
+    pub node: StatementType<'src, 'ast>,
 }
 
-pub enum StatementType<'a> {
+pub enum StatementType<'src, 'ast> {
     Let {
-        variable: LValue<'a>,
-        rvalue: Expression<'a>,
+        variable: LValue<'src>,
+        rvalue: &'ast Expression<'src, 'ast>,
     },
     Assert {
-        condition: Expression<'a>,
-        message: &'a str,
+        condition: &'ast Expression<'src, 'ast>,
+        message: &'src str,
     },
     Return {
-        value: Expression<'a>,
+        value: &'ast Expression<'src, 'ast>,
     },
 }
 
-impl Display for Statement<'_> {
+impl Display for Statement<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.node {
             StatementType::Let { variable, rvalue } => {
@@ -327,16 +335,16 @@ impl Display for Statement<'_> {
 
 /// A type annotation as written in the source; named types are resolved later.
 #[derive(Debug)]
-pub enum TypeSyntax<'a> {
+pub enum TypeSyntax<'src> {
     Int,
     Float,
     Bool,
     Void,
     Struct {
-        name: &'a str,
+        name: &'src str,
     },
     Array {
-        element_type: Box<TypeSyntax<'a>>,
+        element_type: Box<TypeSyntax<'src>>,
         rank: usize,
     },
 }
@@ -362,15 +370,17 @@ impl Display for TypeSyntax<'_> {
 
 // -------------------------------------------------------------------------------------------- LValue Nodes -----------------------------------------------------------------------------------------------
 
-pub struct LValue<'a> {
+#[derive(Clone)]
+pub struct LValue<'src> {
     pub position: Position,
-    pub name: &'a str,
-    pub node: LValueType<'a>,
+    pub name: &'src str,
+    pub node: LValueType<'src>,
 }
 
-pub enum LValueType<'a> {
+#[derive(Clone)]
+pub enum LValueType<'src> {
     Variable,
-    Array { indices: Vec<&'a str> },
+    Array { indices: Vec<&'src str> },
 }
 
 impl Display for LValue<'_> {

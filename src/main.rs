@@ -122,17 +122,27 @@ fn compile() -> Result<(), CompilerError> {
         return Ok(());
     }
 
-    // Parse the tokens
-    let commands = parser::parse(tokens)?;
+    let typed_arena;
+    let commands = {
+        let parsed_arena = ast::AstArena::default();
+        let commands = parser::parse(tokens, &parsed_arena)?;
 
-    // Print AST if in parse mode
-    if args.parse {
-        print_diagnostics(&commands, "Compilation succeeded, parsing complete.")?;
-        return Ok(());
-    }
+        if args.parse {
+            print_diagnostics(&commands, "Compilation succeeded, parsing complete.")?;
+            return Ok(());
+        }
 
-    // Typecheck the AST
-    let commands = typechecker::typecheck(commands)?;
+        // Lowering produces one typed node per parsed node. Reserve that space
+        // up front to avoid unused chunks while both trees are alive.
+        typed_arena = typed_ast::AstArena::with_capacity(
+            parsed_arena.commands.len(),
+            parsed_arena.expressions.len(),
+        );
+
+        // Typed nodes borrow only the source text and their own arena.
+        // The parsed arena is released when this block ends.
+        typechecker::typecheck(&commands, &typed_arena)?
+    };
 
     // Print typechecked AST if in typecheck mode
     if args.typecheck {
@@ -141,7 +151,7 @@ fn compile() -> Result<(), CompilerError> {
     }
 
     // Generate assembly code
-    let assembly = assembly::generate_assembly(commands, args.optimization_level);
+    let assembly = assembly::generate_assembly(&commands, args.optimization_level);
 
     // Print assembly code if in assembly mode
     if args.assembly {
